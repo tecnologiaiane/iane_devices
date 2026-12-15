@@ -1,3 +1,4 @@
+import { ComputersView } from './views/ComputersView';
 import React, { useState } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { Sidebar, NavTab } from './components/Sidebar';
@@ -78,6 +79,7 @@ const ViewFallback: React.FC = () => (
 );
 
 const tabToPath: Record<NavTab, string> = {
+  computadores: '/computadores',
   dashboard: '/dashboard',
   dispositivos: '/dispositivos',
   linhas: '/linhas',
@@ -91,19 +93,21 @@ const tabToPath: Record<NavTab, string> = {
 
 // Título exibido no topo de cada tela (sem barra fixa, apenas o nome da área)
 const PAGE_TITLES: Record<NavTab, string> = {
+  computadores: 'Computadores',
   dashboard: 'Dashboard',
-  dispositivos: 'Dispositivos',
+  dispositivos: 'Celulares',
   linhas: 'Linhas telefônicas',
   colaboradores: 'Colaboradores',
   movimentacoes: 'Movimentações',
   solicitacoes: 'Solicitações',
-  termos: 'Termos e documentos',
+  termos: 'Termos',
   relatorios: 'Relatórios',
   configuracoes: 'Configurações',
 };
 
 const pathToTab: Record<string, NavTab> = {
   '/': 'dashboard',
+  '/computadores': 'computadores',
   '/dashboard': 'dashboard',
   '/dispositivos': 'dispositivos',
   '/linhas': 'linhas',
@@ -274,7 +278,7 @@ export default function App() {
       const perms = currentUser.permissions || [];
       const hasPerm = activeTab === 'solicitacoes'
         ? canAccessRequests(currentUser.role)
-        : currentUser.role === 'admin' || perms.includes('all') || perms.includes(activeTab);
+        : currentUser.role === 'admin' || perms.includes('all') || perms.includes(activeTab === 'computadores' ? 'dispositivos' : activeTab);
       if (!hasPerm) {
         navigate(tabToPath.dashboard, { replace: true });
       }
@@ -473,6 +477,7 @@ export default function App() {
             />
           )}
 
+          {activeTab === 'computadores' && <ComputersView />}
           {activeTab === 'dispositivos' && (
             <DevicesView
               key={refreshKey}

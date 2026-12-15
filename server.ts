@@ -6,7 +6,7 @@
 import express, { Request, Response, NextFunction } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { randomBytes, createCipheriv, createDecipheriv, createHash } from 'crypto';
+import { hkdfSync, randomBytes, createCipheriv, createDecipheriv, createHash } from 'crypto';
 import pg from 'pg';
 import dotenv from 'dotenv';
 import bcrypt from 'bcryptjs';
@@ -2377,6 +2377,125 @@ app.put('/api/catalogs/:type', jsonBodyValidator('catalogs'), requirePermission(
   return res.json({ success: true, data: memoryStore.catalogs });
 }));
 
+const ocsSettingsFile = path.join(BACKUP_DIR, '.ocs-url');
+async function getOcsUrl(): Promise<string> {
+  try { return (await fs.readFile(ocsSettingsFile, 'utf8')).trim(); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    return process.env.CS_API_URL || process.env.OCS_API_URL || '';
+  }
+}
+type OcsConfig = {url: string; username: string; password: string};
+const ocsConfigFile = path.join(BACKUP_DIR, '.ocs-config-v1');
+function ocsKey() {
+  const secret = process.env.OCS_ENCRYPTION_KEY || process.env.JWT_SECRET;
+  if (!secret || Buffer.byteLength(secret) < 32) throw new Error('Configure uma chave persistente de pelo menos 32 bytes para o OCS.');
+  return Buffer.from(hkdfSync('sha256', secret, 'iane-devices', 'ocs-credentials-v1', 32));
+}
+async function readOcsConfig(): Promise<OcsConfig> {
+  let raw: string;
+  try { raw = await fs.readFile(ocsConfigFile, 'utf8'); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    return {url: await getOcsUrl(), username: '', password: ''};
+  }
+  const {url, sealed} = JSON.parse(raw);
+  if (!sealed) return {url, username: '', password: ''};
+  const bytes = Buffer.from(sealed, 'base64');
+  const decipher = createDecipheriv('aes-256-gcm', ocsKey(), bytes.subarray(0,12));
+  decipher.setAAD(Buffer.from(url));
+  decipher.setAuthTag(bytes.subarray(12,28));
+  const credentials = JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString());
+  return {url, username: credentials.username, password: credentials.password};
+}
+function sealOcsCredentials(config: OcsConfig) {
+  if (!config.username) return null;
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', ocsKey(), iv);
+  cipher.setAAD(Buffer.from(config.url));
+  const data = Buffer.concat([cipher.update(JSON.stringify({username: config.username, password: config.password})), cipher.final()]);
+  return Buffer.concat([iv, cipher.getAuthTag(), data]).toString('base64');
+}
+function publicOcsSettings(config: OcsConfig) {
+  return {url: config.url, username: config.username, hasPassword: Boolean(config.password)};
+}
+async function resolveOcsInput(body: any, url: URL) {
+  const saved = await readOcsConfig();
+  const username = body.username ?? (saved.url === url.href ? saved.username : '');
+  const password = body.password || (saved.url === url.href && saved.username === username ? saved.password : '');
+  if (typeof username !== 'string' || typeof password !== 'string' || username.includes(':') || Boolean(username) !== Boolean(password)) return null;
+  return {url: url.href, username, password};
+}
+function ocsAuthorization(config: OcsConfig) {
+  return config.username ? 'Basic ' + Buffer.from(config.username + ':' + config.password).toString('base64') : undefined;
+}
+app.get('/api/settings/ocs', requireAdmin, route(async (_req, res) => {
+  res.set('Cache-Control','no-store').json(publicOcsSettings(await readOcsConfig()));
+}));
+function parseOcsUrl(value: string) {
+  let url: URL;
+  try {
+    url = new URL(value);
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error();
+    return url;
+  } catch {
+    return null;
+  }
+}
+app.put('/api/settings/ocs', requireAdmin, route(async (req, res) => {
+  const url = parseOcsUrl(req.body.url);
+  if (!url) return res.status(400).json({message: 'Informe uma URL HTTP ou HTTPS sem credenciais, parâmetros ou fragmentos.'});
+  const config = await resolveOcsInput(req.body, url);
+  if (!config) return res.status(400).json({message: 'Informe a senha do usuário para este endereço.'});
+  const sealed = sealOcsCredentials(config);
+  await fs.mkdir(BACKUP_DIR, {recursive: true});
+  const temp = ocsConfigFile + '.' + randomBytes(12).toString('hex');
+  await fs.writeFile(temp, JSON.stringify({url: config.url, sealed}), {mode: 0o600});
+  await fs.rename(temp, ocsConfigFile);
+  res.json(publicOcsSettings(config));
+}));
+
+app.get('/api/ocs/computers', requireReadAccess, route(async (req, res) => {
+  const config = await readOcsConfig();
+  const base = config.url;
+  if (!base) return res.status(503).json({message: 'Configure OCS_API_URL no servidor.'});
+  const start = Number(req.query.start ?? 0);
+  if (!Number.isSafeInteger(start) || start < 0) return res.sendStatus(400);
+  await queryOcs(res, base, start, 20, ocsAuthorization(config));
+}));
+
+app.post('/api/settings/ocs/test', requireAdmin, route(async (req, res) => {
+  const url = parseOcsUrl(req.body.url);
+  if (!url) return res.status(400).json({message: 'Informe uma URL HTTP ou HTTPS sem credenciais, parâmetros ou fragmentos.'});
+  const config = await resolveOcsInput(req.body, url);
+  if (!config) return res.status(400).json({message: 'Informe a senha do usuário para este endereço.'});
+  await queryOcs(res, url.href, 0, 1, ocsAuthorization(config));
+}));
+
+async function queryOcs(res: Response, base: string, start: number, limit: number, authorization?: string) {
+  try {
+    const url = new URL('computers', base.replace(/\/?$/, '/'));
+    url.searchParams.set('start', String(start));
+    url.searchParams.set('limit', String(limit));
+    const headers: Record<string,string> = {Accept: 'application/json'};
+    if (authorization) headers.Authorization = authorization;
+    else if (process.env.OCS_AUTHORIZATION && (process.env.OCS_API_URL || process.env.CS_API_URL) && url.origin === new URL(process.env.OCS_API_URL || process.env.CS_API_URL!).origin) headers.Authorization = process.env.OCS_AUTHORIZATION;
+    const response = await fetch(url, {headers, redirect: 'error', signal: AbortSignal.timeout(8000)});
+    if (!response.ok) return res.status(502).json({message: 'OCS retornou HTTP ' + response.status});
+    let payload = await response.json();
+    if (typeof payload === 'string') payload = JSON.parse(payload);
+    if (payload !== null && typeof payload !== 'object') throw new Error();
+    const rows = Object.values(payload ?? {}).map((entry: any) => {
+      const hardware = entry.hardware;
+      if (!hardware?.ID) throw new Error();
+      return {id: String(hardware.ID), name: hardware.NAME, os: hardware.OSNAME, ip: hardware.IPADDR};
+    });
+    res.json(limit === 1 ? {success: true, empty: rows.length === 0} : rows);
+  } catch {
+    res.status(502).json({message: 'Falha ao consultar o OCS. Confira endereço, conexão e formato da resposta.'});
+  }
+}
+
 app.get('/api/devices', requireReadAccess, route(async (_req, res) => {
   if (pool && isDbConnected) {
     const result = await pool.query(`
@@ -3954,7 +4073,7 @@ async function startServer(): Promise<import('http').Server> {
   }
 
   return new Promise((resolve) => {
-    const server = app.listen(PORT, '0.0.0.0', () => {
+    const server = app.listen(PORT, process.env.LISTEN_HOST || '0.0.0.0', () => {
       console.log(`🚀 [IANE - Gestão de Dispositivos] Servidor ativo em http://0.0.0.0:${PORT}`);
 
       // Modo contingência sem banco: garante ao menos um admin na memória.

@@ -44,6 +44,9 @@ services:
     tmpfs:
       - /tmp
     environment:
+      OCS_ENCRYPTION_KEY: "${OCS_ENCRYPTION_KEY:-}"
+      OCS_API_URL: "${OCS_API_URL:-}"
+      OCS_AUTHORIZATION: "${OCS_AUTHORIZATION:-}"
       NODE_ENV: production
       PORT: 3000
       TZ: ${TZ:-America/Sao_Paulo}
