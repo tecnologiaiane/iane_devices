@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import {
 	LayoutDashboard,
+	Monitor,
 	Smartphone,
 	PhoneCall,
 	Users,
@@ -23,6 +24,7 @@ import {
 } from 'lucide-react'
 
 export type NavTab =
+	| 'computadores'
 	| 'dashboard'
 	| 'dispositivos'
 	| 'linhas'
@@ -74,15 +76,13 @@ const NOVIDADES = [
 	'Backup automático do banco com cópias para download.',
 ]
 
-/** Agrupamentos do menu. Rótulos e rotas continuam exatamente os mesmos. */
 const NAV_SECTIONS: { title: string; ids: NavTab[] }[] = [
-	{ title: 'Visão geral', ids: ['dashboard'] },
-	{
-		title: 'Gestão de ativos',
-		ids: ['dispositivos', 'linhas', 'colaboradores', 'movimentacoes', 'solicitacoes', 'termos'],
-	},
-	{ title: 'Análise', ids: ['relatorios'] },
-	{ title: 'Sistema', ids: ['configuracoes'] },
+	{ title: '', ids: ['dashboard'] },
+	{ title: 'Ativos', ids: ['computadores', 'dispositivos'] },
+	{ title: 'Telefonia', ids: ['linhas'] },
+	{ title: 'Gestão', ids: ['colaboradores', 'movimentacoes', 'termos'] },
+	{ title: '', ids: ['relatorios'] },
+	{ title: 'Sistema', ids: ['solicitacoes', 'configuracoes'] },
 ]
 
 /** Remove acentos e caixa para a busca do menu */
@@ -165,10 +165,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
 	}, [isExpanded])
 
 	const navItems: NavItem[] = [
+		{ id: 'computadores', label: 'Computadores', icon: Monitor },
 		{ id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
 		{
 			id: 'dispositivos',
-			label: 'Dispositivos',
+			label: 'Celulares',
 			icon: Smartphone,
 			badge: maintenanceCount,
 		},
@@ -178,7 +179,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 		{ id: 'solicitacoes', label: 'Solicitações', icon: ClipboardList },
 		{
 			id: 'termos',
-			label: 'Termos e documentos',
+			label: 'Termos',
 			icon: FileText,
 			badge: pendingTermsCount,
 		},
@@ -192,7 +193,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 	const permittedItems = navItems.filter((item) =>
 		item.id === 'solicitacoes'
 			? canAccessRequests(currentUser?.role)
-			: isAdmin || userPerms.includes(item.id)
+			: isAdmin || userPerms.includes(item.id === 'computadores' ? 'dispositivos' : item.id)
 	)
 
 	const term = normalize(searchTerm)
@@ -354,14 +355,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
 				<nav aria-label="Menu principal" className={cn('flex-1 overflow-y-auto overflow-x-hidden py-3', showLabels ? 'px-3' : 'px-2')}>
 					<div className="space-y-3">
 						{filteredSections.map((section) => (
-							<div key={section.title}>
-								{showLabels ? (
+							<div key={section.items[0].id}>
+								{showLabels && section.title ? (
 									<p className="px-3 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-[0.14em] text-sidebar-title opacity-70">
 										{section.title}
 									</p>
-								) : (
+								) : !showLabels ? (
 									<div className="mx-auto my-2 h-px w-8 bg-sidebar-border" aria-hidden="true" />
-								)}
+								) : null}
 								<div className="space-y-1">
 									{section.items.map((item) => {
 										const Icon = item.icon

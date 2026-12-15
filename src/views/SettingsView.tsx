@@ -1,3 +1,4 @@
+import { OcsSettings } from '../components/OcsSettings';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { dataService } from '../services/dataStorage';
 import { authService } from '../services/authService';
@@ -45,7 +46,7 @@ interface SettingsViewProps {
   currentUser?: User | null;
 }
 
-type SettingsSectionId = 'catalogs' | 'users' | 'backup' | 'audit' | 'danger';
+type SettingsSectionId = 'catalogs' | 'users' | 'backup' | 'audit' | 'danger' | 'ocs';
 
 interface BackupFileInfo {
 	fileName: string;
@@ -922,6 +923,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 						</div>
 					</div>
 				</SettingsSection>
+
+				{isAdmin && (
+					<SettingsSection
+						id="ocs"
+						title="Integração OCS"
+						description="Configure o endereço da API do OCS Inventory."
+						icon={HardDrive}
+						isOpen={openSection === 'ocs'}
+						onToggle={handleToggleSection}
+					>
+						<OcsSettings />
+					</SettingsSection>
+				)}
 
 				<SettingsSection
 					id="backup"
