@@ -17,8 +17,6 @@ import {
 	LogOut,
 	UserRound,
 	Search,
-	Megaphone,
-	Sparkles,
 	Moon,
 	Sun,
 } from 'lucide-react'
@@ -70,19 +68,13 @@ const ROLE_LABELS: Record<string, string> = {
 	visualizador: 'Visualizador',
 }
 
-const NOVIDADES = [
-	'Menu lateral fixo, com busca rápida entre os módulos.',
-	'Configurações organizadas em seções recolhíveis.',
-	'Backup automático do banco com cópias para download.',
-]
-
 const NAV_SECTIONS: { title: string; ids: NavTab[] }[] = [
 	{ title: '', ids: ['dashboard'] },
 	{ title: 'Ativos', ids: ['computadores', 'dispositivos'] },
 	{ title: 'Telefonia', ids: ['linhas'] },
-	{ title: 'Gestão', ids: ['colaboradores', 'movimentacoes', 'termos'] },
+	{ title: 'Gestão', ids: ['colaboradores', 'movimentacoes', 'solicitacoes', 'termos'] },
 	{ title: '', ids: ['relatorios'] },
-	{ title: 'Sistema', ids: ['solicitacoes', 'configuracoes'] },
+	{ title: 'Sistema', ids: ['configuracoes'] },
 ]
 
 /** Remove acentos e caixa para a busca do menu */
@@ -109,11 +101,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
 	onCloseMobile,
 }) => {
 	const [isUserMenuOpen, setIsUserMenuOpen] = useState(false)
-	const [isNewsOpen, setIsNewsOpen] = useState(false)
 	const [searchTerm, setSearchTerm] = useState('')
 
 	const userMenuRef = useRef<HTMLDivElement>(null)
-	const newsRef = useRef<HTMLDivElement>(null)
 	const searchInputRef = useRef<HTMLInputElement>(null)
 	const shouldFocusSearchRef = useRef(false)
 
@@ -123,21 +113,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
 	// Fecha os popovers ao clicar fora ou pressionar Esc
 	useEffect(() => {
-		if (!isUserMenuOpen && !isNewsOpen) return
+		if (!isUserMenuOpen) return
 
 		const handleClickOutside = (event: MouseEvent) => {
 			const target = event.target as Node
 			if (userMenuRef.current && !userMenuRef.current.contains(target)) {
 				setIsUserMenuOpen(false)
 			}
-			if (newsRef.current && !newsRef.current.contains(target)) {
-				setIsNewsOpen(false)
-			}
+
 		}
 		const handleKeyDown = (event: KeyboardEvent) => {
 			if (event.key === 'Escape') {
 				setIsUserMenuOpen(false)
-				setIsNewsOpen(false)
 			}
 		}
 
@@ -147,12 +134,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
 			document.removeEventListener('mousedown', handleClickOutside)
 			document.removeEventListener('keydown', handleKeyDown)
 		}
-	}, [isUserMenuOpen, isNewsOpen])
+	}, [isUserMenuOpen])
 
 	// Ao recolher a barra, fecha popovers e limpa a busca
 	useEffect(() => {
 		setIsUserMenuOpen(false)
-		setIsNewsOpen(false)
 		if (isCollapsed) setSearchTerm('')
 	}, [isCollapsed])
 
@@ -213,7 +199,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
 		onSelectTab(tab)
 		onCloseMobile()
 		setIsUserMenuOpen(false)
-		setIsNewsOpen(false)
 	}
 
 	const handleSearchSubmit = (event: React.FormEvent) => {
@@ -352,12 +337,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
 				</div>
 
 				{/* Navegação agrupada por seção */}
-				<nav aria-label="Menu principal" className={cn('flex-1 overflow-y-auto overflow-x-hidden py-3', showLabels ? 'px-3' : 'px-2')}>
-					<div className="space-y-3">
+				<nav aria-label="Menu principal" className={cn('flex-1 overflow-y-auto overflow-x-hidden py-2', showLabels ? 'px-3' : 'px-2')}>
+					<div className="space-y-2">
 						{filteredSections.map((section) => (
 							<div key={section.items[0].id}>
 								{showLabels && section.title ? (
-									<p className="px-3 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-[0.14em] text-sidebar-title opacity-70">
+									<p className="px-4 pb-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-sidebar-title opacity-70">
 										{section.title}
 									</p>
 								) : !showLabels ? (
@@ -378,7 +363,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 												aria-describedby={showLabels ? undefined : `nav-tooltip-${item.id}`}
 												aria-current={isActive ? 'page' : undefined}
 												className={cn(
-													'group relative flex h-11 w-full items-center rounded-base text-[13px] transition-colors cursor-pointer',
+													'group relative flex h-11 md:h-10 w-full items-center rounded-base text-[13px] transition-colors cursor-pointer',
 													showLabels ? 'gap-3 px-4' : 'justify-center px-0',
 													isActive
 														? 'bg-sidebar-active font-semibold text-sidebar-text-strong shadow-sm'
@@ -434,65 +419,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
 					</div>
 				</nav>
 
-				{/* Rodapé: novidades + usuário */}
+				{/* Rodapé: usuário */}
 				<div className={cn('pb-3 pt-2 border-t border-sidebar-border', showLabels ? 'px-3' : 'px-2')}>
-					{/* Novidades */}
-					<div ref={newsRef} className="relative">
-						{isNewsOpen && (
-							<div
-								role="dialog"
-								aria-label="Novidades da versão"
-								className={`absolute z-50 bottom-full mb-2 bg-sidebar-surface text-sidebar-text-strong rounded-lg border border-sidebar-control-border shadow-lg overflow-hidden ${
-									showLabels ? 'left-0 right-0' : 'left-0 w-72'
-								}`}
-							>
-								<div className="flex items-center gap-2 px-3.5 py-3 border-b border-sidebar-control-border bg-sidebar-subtle">
-									<Sparkles className="w-4 h-4 text-sidebar-icon-accent" />
-									<p className="text-xs font-semibold text-sidebar-text-strong">Novidades desta versão</p>
-								</div>
-								<ul className="px-3.5 py-3 space-y-2">
-									{NOVIDADES.map((item) => (
-										<li key={item} className="flex gap-2 text-[11px] text-sidebar-text leading-snug">
-											<span className="mt-1.5 w-1 h-1 rounded-full bg-sidebar-indicator shrink-0" />
-											<span>{item}</span>
-										</li>
-									))}
-								</ul>
-							</div>
-						)}
-
-						<button
-							type="button"
-							onClick={() => {
-								setIsNewsOpen((open) => !open)
-								setIsUserMenuOpen(false)
-							}}
-							aria-expanded={isNewsOpen}
-							title={showLabels ? undefined : 'Novidades'}
-							aria-label={showLabels ? undefined : 'Novidades'}
-							aria-describedby={showLabels ? undefined : 'nav-tooltip-novidades'}
-							className={cn(
-								'group relative w-full h-11 flex items-center gap-3 rounded-base text-[13px] text-sidebar-text hover:bg-sidebar-hover hover:text-sidebar-text-strong transition-colors cursor-pointer',
-								showLabels ? 'px-4' : 'justify-center px-0'
-							)}
-						>
-							<span className="relative shrink-0">
-								<Megaphone className="w-[18px] h-[18px] group-hover:text-sidebar-icon-accent transition-colors" />
-								<span className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-sidebar-indicator" />
-							</span>
-							{showLabels && <span className="truncate">Novidades</span>}
-							{!showLabels && (
-								<span
-									id="nav-tooltip-novidades"
-									role="tooltip"
-									className="pointer-events-none absolute left-full z-50 ml-2 whitespace-nowrap radius-base border border-sidebar-control-border bg-sidebar-surface px-2 py-1 text-[11px] text-sidebar-text-strong opacity-0 shadow-sm transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
-								>
-									Novidades
-								</span>
-							)}
-						</button>
-					</div>
-
 					{/* Usuário */}
 					<div ref={userMenuRef} className="relative">
 						{isUserMenuOpen && (
@@ -543,7 +471,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
 							type="button"
 							onClick={() => {
 								setIsUserMenuOpen((open) => !open)
-								setIsNewsOpen(false)
 							}}
 							aria-haspopup="menu"
 							aria-expanded={isUserMenuOpen}
