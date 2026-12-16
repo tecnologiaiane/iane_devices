@@ -4,6 +4,17 @@ export interface OcsComputerDetail {
   id: string;
   sections: Record<string, OcsRecord[]>;
   softwareWarning?: string;
+  telemetry?: OcsTelemetry;
+}
+export interface OcsTelemetry {
+  lastBootAt: string | null;
+  collectedAt: string | null;
+  rustdeskId?: string | null;
+}
+export interface ComputerRemoteAccess {
+  rustdeskId: string;
+  updatedBy?: string;
+  updatedAt?: string;
 }
 export interface PreventiveMaintenance {
   id: string;

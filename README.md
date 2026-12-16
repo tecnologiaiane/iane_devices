@@ -212,6 +212,10 @@ Evite expor a porta 5432 para a internet.
 
 ---
 
+## Inicialização e RustDesk no inventário OCS
+
+Consulte o [guia de coleta e acesso remoto](docs/ocs-rustdesk.md) para habilitar os dados de inicialização e ID RustDesk nos equipamentos Windows. O coletor local está em `scripts/Collect-IaneInventory.ps1`.
+
 ## 🔒 Licença
 
 Propriedade corporativa desenvolvida para gestão patrimonial interna.

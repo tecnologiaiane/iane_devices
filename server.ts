@@ -1,4 +1,5 @@
-import { OCS_DETAIL_SECTIONS, type OcsComputerDetail, type OcsRecord, type PreventiveMaintenance } from './src/types/ocs';
+import { OCS_DETAIL_SECTIONS, type OcsComputerDetail, type OcsRecord, type PreventiveMaintenance, type ComputerRemoteAccess } from './src/types/ocs';
+import { normalizeRustDeskId, ocsTelemetry } from './src/config/ocsTelemetry';
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
@@ -210,6 +211,7 @@ const BACKUP_TABLES = [
   'system_users',
   'audit_logs',
   'computer_maintenances',
+  'computer_remote_access',
 ] as const;
 
 type BackupOrigin = 'manual' | 'scheduled';
@@ -239,6 +241,7 @@ const memoryStore = {
   auditLogs: [] as any[],
   requests: [] as any[],
   computerMaintenances: [] as (PreventiveMaintenance & {sourceKey: string})[],
+  computerRemoteAccess: [] as (ComputerRemoteAccess & {sourceKey: string; computerId: string})[],
   catalogs: null as Record<string, Array<{ id: string; name: string }>> | null,
 };
 
@@ -424,12 +427,24 @@ async function autoMigrateDatabase(client: pg.PoolClient) {
       CREATE INDEX IF NOT EXISTS computer_maintenances_computer_date_idx
         ON computer_maintenances (source_key, computer_id, performed_on DESC, created_at DESC);
     `);
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS public.computer_remote_access (
+        id VARCHAR(64) PRIMARY KEY,
+        source_key VARCHAR(64) NOT NULL,
+        computer_id VARCHAR(50) NOT NULL,
+        rustdesk_id VARCHAR(64) NOT NULL,
+        updated_by VARCHAR(150) NOT NULL,
+        updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE (source_key, computer_id)
+      );
+    `);
     // A tabela é criada pelo usuário de migração; o runtime pode usar outro papel.
     // Consulta a identidade real da conexão e concede só leitura/cadastro de preventivas.
     if (pool) {
       const {rows} = await pool.query<{role: string}>('SELECT current_user AS role');
       const appRole = rows[0].role.replace(/"/g, '""');
       await client.query(`GRANT SELECT, INSERT ON TABLE public.computer_maintenances TO "${appRole}"`);
+      await client.query(`GRANT SELECT, INSERT, UPDATE ON TABLE public.computer_remote_access TO "${appRole}"`);
     }
     const requestDecisionColumns = [
       `ALTER TABLE movement_requests ADD COLUMN IF NOT EXISTS status VARCHAR(50)`,
@@ -2549,7 +2564,9 @@ app.get('/api/ocs/computers/:id', requireReadAccess, route(async (req, res) => {
   if (!computer.hardware || String(computer.hardware.ID) !== req.params.id) {
     throw new HttpError(502, 'O OCS retornou detalhes inválidos para este computador.');
   }
-  const detail: OcsComputerDetail = {id: req.params.id, sections: {}};
+  const user = (req as any).user;
+  const allowRemote = user.role === 'admin' || user.permissions?.includes('all') || user.permissions?.includes('dispositivos_edit');
+  const detail: OcsComputerDetail = {id: req.params.id, sections: {}, telemetry: ocsTelemetry(computer, Boolean(allowRemote))};
   let programs = ocsSoftwareRows(computer);
   if (programs.length && programs.some(entry => !hasOcsSoftwareName(entry))) {
     try {
@@ -2591,6 +2608,56 @@ async function maintenanceSource() {
 
 const maintenanceColumns = `id, computer_id AS "computerId", performed_on AS "performedOn",
   technician, service, next_maintenance_on AS "nextMaintenanceOn", created_by AS "createdBy", created_at AS "createdAt"`;
+
+app.get('/api/computers/:id/rustdesk', requirePermission('dispositivos_edit'), route(async (req, res) => {
+  if (!/^[1-9][0-9]{0,49}$/.test(req.params.id)) return res.status(400).json({message: 'ID OCS inválido.'});
+  const {sourceKey} = await maintenanceSource();
+  const record = pool && isDbConnected
+    ? (await pool.query(`SELECT rustdesk_id AS "rustdeskId", updated_by AS "updatedBy", updated_at AS "updatedAt"
+      FROM public.computer_remote_access WHERE source_key = $1 AND computer_id = $2`, [sourceKey, req.params.id])).rows[0]
+    : memoryStore.computerRemoteAccess.find(item => item.sourceKey === sourceKey && item.computerId === req.params.id);
+  res.set('Cache-Control', 'no-store').json(record ? {rustdeskId: record.rustdeskId, updatedBy: record.updatedBy, updatedAt: record.updatedAt} : {rustdeskId: ''});
+}));
+
+app.put('/api/computers/:id/rustdesk', requirePermission('dispositivos_edit'), route(async (req, res) => {
+  if (!/^[1-9][0-9]{0,49}$/.test(req.params.id)) return res.status(400).json({message: 'ID OCS inválido.'});
+  const input = req.body?.rustdeskId;
+  const rustdeskId = typeof input === 'string' && !input.trim() ? '' : normalizeRustDeskId(input);
+  if (rustdeskId === null) return res.status(400).json({message: 'Informe um ID RustDesk válido, sem endereço, senha ou parâmetros.'});
+  const {sourceKey, config} = await maintenanceSource();
+  const payload = await fetchOcs(new URL('computer/' + req.params.id, config.url.replace(/\/?$/, '/')), ocsAuthorization(config));
+  const hardware = payload?.[req.params.id]?.hardware;
+  if (!hardware) return res.status(404).json({message: 'Computador não encontrado no OCS.'});
+  if (String(hardware.ID) !== req.params.id) throw new HttpError(502, 'O OCS retornou detalhes inválidos para este computador.');
+  const user = (req as any).user;
+  const record: ComputerRemoteAccess = {rustdeskId, updatedBy: String(user.fullName || user.username).slice(0, 150), updatedAt: new Date().toISOString()};
+  const audit = {id: 'aud_' + randomBytes(16).toString('hex'), action: 'VÍNCULO RUSTDESK', entityType: 'Computador',
+    entityId: req.params.id, entityLabel: String(hardware.NAME || req.params.id).slice(0, 150),
+    details: rustdeskId ? 'ID RustDesk vinculado no IANE.' : 'Uso do ID RustDesk coletado pelo OCS restaurado.',
+    user: record.updatedBy, timestamp: record.updatedAt};
+  if (pool && isDbConnected) {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(`INSERT INTO public.computer_remote_access (id, source_key, computer_id, rustdesk_id, updated_by, updated_at)
+        VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (source_key, computer_id) DO UPDATE
+        SET rustdesk_id = EXCLUDED.rustdesk_id, updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at`,
+      [createHash('sha256').update(sourceKey + ':' + req.params.id).digest('hex'), sourceKey, req.params.id, rustdeskId, record.updatedBy, record.updatedAt]);
+      await insertAudit(client, audit);
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally { client.release(); }
+  } else {
+    const index = memoryStore.computerRemoteAccess.findIndex(item => item.sourceKey === sourceKey && item.computerId === req.params.id);
+    const stored = {...record, sourceKey, computerId: req.params.id};
+    if (index === -1) memoryStore.computerRemoteAccess.push(stored);
+    else memoryStore.computerRemoteAccess[index] = stored;
+    memoryStore.auditLogs.unshift(audit);
+  }
+  res.set('Cache-Control', 'no-store').json(record);
+}));
 
 function validMaintenanceDate(value: unknown): value is string {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;

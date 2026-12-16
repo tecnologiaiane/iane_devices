@@ -30,6 +30,8 @@ test('OCS details reuse credentials, select the requested computer and filter re
       networks: [{IPADDRESS: '192.0.2.1', PASSWORD: 'hidden'}],
       software: [{NAME: 'Example', VERSION: '1.0'}],
       privateSection: [{PASSWORD: 'hidden'}],
+      uptime: [{LOG_DATE: '2026-12-15 08:30:00', DURATION: '1 days, 0 hours, 0 minutes'}],
+      registry: [{NAME: 'IANE.RustDeskID', REGVALUE: '123 456 789'}, {NAME: 'RustDesk.Password', REGVALUE: 'hidden'}],
     };
     if (networkFixture) {
       Object.assign(computer.hardware, networkFixture.hardware);
@@ -83,6 +85,12 @@ test('OCS details reuse credentials, select the requested computer and filter re
             (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) AS is_superuser`);
           assert.deepEqual(permissions, {can_read: true, can_insert: true, can_update: false,
             can_delete: false, can_truncate: false, can_create: false, is_superuser: false});
+          const {rows: [remotePermissions]} = await applicationPool.query(`SELECT
+            has_table_privilege(current_user, 'public.computer_remote_access', 'SELECT') AS can_read,
+            has_table_privilege(current_user, 'public.computer_remote_access', 'INSERT') AS can_insert,
+            has_table_privilege(current_user, 'public.computer_remote_access', 'UPDATE') AS can_update,
+            has_table_privilege(current_user, 'public.computer_remote_access', 'DELETE') AS can_delete`);
+          assert.deepEqual(remotePermissions, {can_read: true, can_insert: true, can_update: true, can_delete: false});
         } finally { await applicationPool.end(); }
       }
     }
@@ -102,6 +110,8 @@ test('OCS details reuse credentials, select the requested computer and filter re
     assert.equal(data.sections.hardware[0].NAME, 'PC-01');
     assert.equal(data.sections.bios[0].SSN, 'SN-01');
     assert.equal(data.sections.softwares[0].NAME, 'Example');
+    assert.equal(data.telemetry.lastBootAt, '2026-12-15 08:30:00');
+    assert.equal(data.telemetry.rustdeskId, '123456789');
     assert.deepEqual(data.sections.memories, []);
     assert.equal(JSON.stringify(data).includes('hidden'), false);
     assert.equal(data.sections.privateSection, undefined);
@@ -145,6 +155,23 @@ test('OCS details reuse credentials, select the requested computer and filter re
     }
     networkFixture = undefined;
     const maintenanceUrl = '/api/computers/1/maintenances';
+    const remoteUrl = '/api/computers/1/rustdesk';
+    assert.equal((await call(remoteUrl, 'GET', undefined, false)).status, 401);
+    assert.equal((await call(remoteUrl, 'PUT', {rustdeskId: '987654321'}, false)).status, 401);
+    assert.deepEqual(await (await call(remoteUrl)).json(), {rustdeskId: ''});
+    assert.equal((await call(remoteUrl, 'PUT', {rustdeskId: 'rustdesk://123456789?password=x'})).status, 400);
+    const remoteSave = await call(remoteUrl, 'PUT', {rustdeskId: '987 654 321', updatedBy: 'forged-user'});
+    assert.equal(remoteSave.status, 200);
+    const linkedRemote = await remoteSave.json();
+    assert.equal(linkedRemote.rustdeskId, '987654321');
+    assert.notEqual(linkedRemote.updatedBy, 'forged-user');
+    assert.equal((await (await call(remoteUrl)).json()).rustdeskId, '987654321');
+    assert.deepEqual(await (await call('/api/computers/2/rustdesk')).json(), {rustdeskId: ''});
+    assert.equal((await call(remoteUrl, 'PUT', {rustdeskId: '111222333'})).status, 200);
+    assert.equal((await (await call(remoteUrl)).json()).rustdeskId, '111222333');
+    assert.equal((await call(remoteUrl, 'PUT', {rustdeskId: ''})).status, 200);
+    assert.equal((await (await call(remoteUrl)).json()).rustdeskId, '');
+    await call(remoteUrl, 'PUT', {rustdeskId: '987654321'});
     const maintenance = {performedOn: '2026-06-16', technician: ' Técnico de teste ',
       service: ' Limpeza interna e verificação de disco ', nextMaintenanceOn: '2026-12-16'};
     assert.equal((await call(maintenanceUrl, 'GET', undefined, false)).status, 401);
@@ -172,6 +199,8 @@ test('OCS details reuse credentials, select the requested computer and filter re
     assert.equal((await (await call(maintenanceUrl)).json())[0].performedOn, maintenance.performedOn);
     // Consultar o histórico não depende da disponibilidade do OCS.
     mode = 'unauthorized';
+    assert.equal((await (await call(remoteUrl)).json()).rustdeskId, '987654321');
+    assert.equal((await call(remoteUrl, 'PUT', {rustdeskId: '111222333'})).status, 502);
     assert.equal((await (await call(maintenanceUrl)).json()).length, 2);
     assert.equal((await call(maintenanceUrl, 'POST', maintenance)).status, 502);
     assert.equal((await (await call(maintenanceUrl)).json()).length, 2);
@@ -184,6 +213,7 @@ test('OCS details reuse credentials, select the requested computer and filter re
     const ocsBase = 'http://127.0.0.1:' + (upstream.address() as AddressInfo).port;
     await call('/api/settings/ocs', 'PUT', {url: ocsBase + '/another-api', username: 'ocs-user', password: 'ocs-password'});
     assert.deepEqual(await (await call(maintenanceUrl)).json(), []);
+    assert.deepEqual(await (await call(remoteUrl)).json(), {rustdeskId: ''});
     await call('/api/settings/ocs', 'PUT', {url: ocsBase + '/ocsapi/v1/', username: 'ocs-user', password: 'ocs-password'});
     assert.equal((await (await call(maintenanceUrl)).json()).length, 2);
     const adminToken = token;
@@ -195,6 +225,9 @@ test('OCS details reuse credentials, select the requested computer and filter re
       token = (await (await call('/api/auth/login', 'POST', {username, password: 'Maintenance@2026'})).json()).token;
       assert.equal((await call(maintenanceUrl)).status, readStatus);
       assert.equal((await call(maintenanceUrl, 'POST', maintenance)).status, 403);
+      assert.equal((await call(remoteUrl)).status, 403);
+      assert.equal((await call(remoteUrl, 'PUT', {rustdeskId: '111222333'})).status, 403);
+      assert.equal('rustdeskId' in (await (await call('/api/ocs/computers/1')).json()).telemetry, false);
       token = adminToken;
     }
     const audits = await (await call('/api/audit-logs')).json();
@@ -205,6 +238,7 @@ test('OCS details reuse credentials, select the requested computer and filter re
       const {data: backupInfo} = await backup.json();
       const snapshot = await (await call('/api/backup/' + backupInfo.fileName)).json();
       assert.ok(snapshot.tables.computer_maintenances.some((record: any) => record.id === createdMaintenance.id));
+      assert.ok(snapshot.tables.computer_remote_access.some((record: any) => record.rustdesk_id === '987654321'));
     }
     mode = 'dictionary';
     assert.equal((await (await call('/api/ocs/computers/1')).json()).sections.softwares[0].NAME, 'Resolved from dictionary');

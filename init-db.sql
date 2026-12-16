@@ -143,6 +143,16 @@ CREATE TABLE IF NOT EXISTS computer_maintenances (
 CREATE INDEX IF NOT EXISTS computer_maintenances_computer_date_idx
     ON computer_maintenances (source_key, computer_id, performed_on DESC, created_at DESC);
 
+CREATE TABLE IF NOT EXISTS public.computer_remote_access (
+    id VARCHAR(64) PRIMARY KEY,
+    source_key VARCHAR(64) NOT NULL,
+    computer_id VARCHAR(50) NOT NULL,
+    rustdesk_id VARCHAR(64) NOT NULL,
+    updated_by VARCHAR(150) NOT NULL,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (source_key, computer_id)
+);
+
 -- 7. TABELA DE AUDITORIA DE SISTEMA
 CREATE TABLE IF NOT EXISTS audit_logs (
     id VARCHAR(50) PRIMARY KEY,

@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import { apiClient } from '../services/apiClient';
 import { authService } from '../services/authService';
 import { ComputerMaintenances } from './ComputerMaintenances';
+import { ComputerOperationalInfo } from './ComputerOperationalInfo';
 import { Button } from './button';
 import { DeviceTabs } from './device-tabs';
 import { InfoItem } from './device-general-info';
@@ -68,6 +69,8 @@ export function ComputerDetail({id}: {id: string}) {
         <h2 className="text-sm font-semibold text-text-primary break-words">{name}</h2>
         <p className="text-xs text-text-muted">{bios ? `${bios.SMANUFACTURER || 'Fabricante não informado'} · ${bios.SMODEL || 'Modelo não informado'} · Nº de série: ${bios.SSN || '—'}` : 'Inventário OCS'}</p>
       </header>
+      <ComputerOperationalInfo computerId={id} telemetry={detail?.telemetry} loading={busy}
+        canRemote={authService.hasPermission('dispositivos_edit')} />
       <DeviceTabs tabs={GROUPS} activeId={activeTab} onTabChange={setActiveTab} />
       <div role="tabpanel" id={`device-tabpanel-${activeTab}`} aria-labelledby={`device-tab-${activeTab}`}
         tabIndex={0} className="space-y-5 p-5 sm:p-6 focus-visible:outline-none">
