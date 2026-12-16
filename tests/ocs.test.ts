@@ -69,6 +69,22 @@ test('OCS details reuse credentials, select the requested computer and filter re
         await new Promise(resolve => setTimeout(resolve, 200));
       }
       assert.ok(ready, 'PostgreSQL migration must finish before testing persistence');
+      if (process.env.OCS_TEST_EXPECT_LIMITED_ROLE === 'true') {
+        const {default: pg} = await import('pg');
+        const applicationPool = new pg.Pool({connectionString: process.env.OCS_TEST_DATABASE_URL});
+        try {
+          const {rows: [permissions]} = await applicationPool.query(`SELECT
+            has_table_privilege(current_user, 'public.computer_maintenances', 'SELECT') AS can_read,
+            has_table_privilege(current_user, 'public.computer_maintenances', 'INSERT') AS can_insert,
+            has_table_privilege(current_user, 'public.computer_maintenances', 'UPDATE') AS can_update,
+            has_table_privilege(current_user, 'public.computer_maintenances', 'DELETE') AS can_delete,
+            has_table_privilege(current_user, 'public.computer_maintenances', 'TRUNCATE') AS can_truncate,
+            has_schema_privilege(current_user, 'public', 'CREATE') AS can_create,
+            (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) AS is_superuser`);
+          assert.deepEqual(permissions, {can_read: true, can_insert: true, can_update: false,
+            can_delete: false, can_truncate: false, can_create: false, is_superuser: false});
+        } finally { await applicationPool.end(); }
+      }
     }
     const login = await call('/api/auth/login', 'POST', {username: 'admin', password: 'test-password'});
     token = (await login.json()).token;
