@@ -1,3 +1,4 @@
+import { DownloadMenu, type ExportColumn } from '../components/DownloadMenu';
 import { ComputerDetail } from '../components/ComputerDetail';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, ChevronLeft, ChevronRight, Loader2, Monitor, RefreshCw, Search } from 'lucide-react';
@@ -12,6 +13,13 @@ interface Computer {
   os?: string;
   ip?: string;
 }
+
+const exportColumns: ExportColumn<Computer>[] = [
+  {header: 'ID OCS', value: computer => computer.id},
+  {header: 'Computador', value: computer => computer.name || ''},
+  {header: 'Sistema operacional', value: computer => computer.os || ''},
+  {header: 'IP', value: computer => computer.ip || ''},
+];
 
 const PAGE_SIZE = 20;
 const normalize = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('pt-BR').trim();
@@ -127,8 +135,12 @@ export function ComputersView() {
             ? `Exibindo ${Math.min(start + PAGE_SIZE, filteredRows.length)} de ${filteredRows.length} computadores`
             : 'Inventário OCS indisponível'}
         </p>
-        <FilterTrigger ref={filterButton} isOpen={filtersOpen} activeCount={activeCount}
-          onToggle={() => setFiltersOpen(open => !open)} />
+        <div className="flex items-center gap-3">
+          <DownloadMenu fileName="computadores" data={filteredRows} exportColumns={exportColumns}
+            pdfTitle="Computadores — Inventário OCS" disabled={busy || !loaded || filteredRows.length === 0} />
+          <FilterTrigger ref={filterButton} isOpen={filtersOpen} activeCount={activeCount}
+            onToggle={() => setFiltersOpen(open => !open)} />
+        </div>
         <FilterDropdown isOpen={filtersOpen} position={filterPosition} activeCount={activeCount}
           onClose={() => setFiltersOpen(false)}
           onClear={() => {setNameFilter(''); setOsFilter('todos'); setIpFilter(''); setPage(1);}}>
