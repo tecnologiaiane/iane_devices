@@ -424,6 +424,13 @@ async function autoMigrateDatabase(client: pg.PoolClient) {
       CREATE INDEX IF NOT EXISTS computer_maintenances_computer_date_idx
         ON computer_maintenances (source_key, computer_id, performed_on DESC, created_at DESC);
     `);
+    // A tabela é criada pelo usuário de migração; o runtime pode usar outro papel.
+    // Consulta a identidade real da conexão e concede só leitura/cadastro de preventivas.
+    if (pool) {
+      const {rows} = await pool.query<{role: string}>('SELECT current_user AS role');
+      const appRole = rows[0].role.replace(/"/g, '""');
+      await client.query(`GRANT SELECT, INSERT ON TABLE public.computer_maintenances TO "${appRole}"`);
+    }
     const requestDecisionColumns = [
       `ALTER TABLE movement_requests ADD COLUMN IF NOT EXISTS status VARCHAR(50)`,
       `ALTER TABLE movement_requests ADD COLUMN IF NOT EXISTS decided_by_id VARCHAR(50)`,
