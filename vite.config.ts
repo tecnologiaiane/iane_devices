@@ -17,6 +17,10 @@ export default defineConfig(() => {
         output: {
           manualChunks(id: string) {
             if (!id.includes('node_modules')) return;
+            // PDF generation stays in its own chunk, loaded on export.
+            if (id.includes('/jspdf') || id.includes('/html2canvas/') || id.includes('/canvg/')) {
+              return 'vendor-pdf';
+            }
             if (id.includes('lucide-react')) return 'vendor-icons';
             if (
               id.includes('/react/') ||
