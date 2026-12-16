@@ -15,7 +15,7 @@ test('OCS details reuse credentials, select the requested computer and filter re
     if (mode === 'unauthorized') {res.writeHead(401).end(); return;}
     res.setHeader('Content-Type', 'application/json');
     if (req.url === '/ocsapi/v1/computers?start=0&limit=20') {
-      res.end(JSON.stringify({'1': {hardware: {ID: 1, NAME: 'PC-01', ...networkFixture?.hardware},
+      res.end(JSON.stringify({'1': {hardware: {ID: 1, NAME: 'PC-01', USERID: ' IANE\\usuario ', ...networkFixture?.hardware},
         networks: networkFixture?.networks}})); return;
     }
     if (req.url === '/ocsapi/v1/computer/1/software') {
@@ -80,7 +80,10 @@ test('OCS details reuse credentials, select the requested computer and filter re
     assert.deepEqual(data.sections.memories, []);
     assert.equal(JSON.stringify(data).includes('hidden'), false);
     assert.equal(data.sections.privateSection, undefined);
-    assert.equal((await (await call('/api/ocs/computers')).json())[0].name, 'PC-01');
+    const summary = (await (await call('/api/ocs/computers')).json())[0];
+    assert.equal(summary.name, 'PC-01');
+    assert.equal(summary.user, 'IANE\\usuario');
+    assert.equal(summary.id, '1');
     const wifi = {DESCRIPTION: 'Intel(R) Wireless-AC 9462', IPADDRESS: '10.0.100.78',
       IPGATEWAY: '10.0.100.1', STATUS: 'Up'};
     const hyperV = {DESCRIPTION: 'Hyper-V Virtual Ethernet Adapter', IPADDRESS: '192.168.112.1',

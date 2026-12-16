@@ -2599,7 +2599,9 @@ async function queryOcs(res: Response, base: string, start: number, limit: numbe
     const rows = Object.values(payload ?? {}).map((entry: any) => {
       const hardware = entry.hardware;
       if (!hardware?.ID) throw new Error();
-      return {id: String(hardware.ID), name: hardware.NAME, os: hardware.OSNAME, ip: ocsPrimaryIp(entry)};
+      return {id: String(hardware.ID), name: hardware.NAME,
+        user: typeof hardware.USERID === 'string' ? hardware.USERID.trim() : '',
+        os: hardware.OSNAME, ip: ocsPrimaryIp(entry)};
     });
     res.json(limit === 1 ? {success: true, empty: rows.length === 0} : rows);
   } catch (error) {
