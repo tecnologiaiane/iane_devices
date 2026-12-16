@@ -9,12 +9,14 @@ import type { AddressInfo } from 'node:net';
 test('OCS details reuse credentials, select the requested computer and filter response fields', async () => {
   const folder = await mkdtemp(path.join(tmpdir(), 'iane-ocs-test-'));
   let mode = 'normal';
+  let networkFixture: {hardware: {IPADDR: string}; networks?: object[]} | undefined;
   const upstream = createServer((req, res) => {
     assert.equal(req.headers.authorization, 'Basic ' + Buffer.from('ocs-user:ocs-password').toString('base64'));
     if (mode === 'unauthorized') {res.writeHead(401).end(); return;}
     res.setHeader('Content-Type', 'application/json');
     if (req.url === '/ocsapi/v1/computers?start=0&limit=20') {
-      res.end(JSON.stringify({'1': {hardware: {ID: 1, NAME: 'PC-01'}}})); return;
+      res.end(JSON.stringify({'1': {hardware: {ID: 1, NAME: 'PC-01', ...networkFixture?.hardware},
+        networks: networkFixture?.networks}})); return;
     }
     if (req.url === '/ocsapi/v1/computer/1/software') {
       if (mode === 'section-failure') {res.writeHead(500).end(); return;}
@@ -29,6 +31,10 @@ test('OCS details reuse credentials, select the requested computer and filter re
       software: [{NAME: 'Example', VERSION: '1.0'}],
       privateSection: [{PASSWORD: 'hidden'}],
     };
+    if (networkFixture) {
+      Object.assign(computer.hardware, networkFixture.hardware);
+      Object.assign(computer, {networks: networkFixture.networks});
+    }
     if (['dictionary', 'section-needed', 'section-failure'].includes(mode)) {
       Object.assign(computer, {software: [{ID: 1, NAME_ID: 7, VERSION_ID: 8, PUBLISHER_ID: 9}]});
     }
@@ -75,6 +81,41 @@ test('OCS details reuse credentials, select the requested computer and filter re
     assert.equal(JSON.stringify(data).includes('hidden'), false);
     assert.equal(data.sections.privateSection, undefined);
     assert.equal((await (await call('/api/ocs/computers')).json())[0].name, 'PC-01');
+    const wifi = {DESCRIPTION: 'Intel(R) Wireless-AC 9462', IPADDRESS: '10.0.100.78',
+      IPGATEWAY: '10.0.100.1', STATUS: 'Up'};
+    const hyperV = {DESCRIPTION: 'Hyper-V Virtual Ethernet Adapter', IPADDRESS: '192.168.112.1',
+      IPGATEWAY: '192.168.112.254', STATUS: 'Up'};
+    const ipCases = [
+      {label: 'Hyper-V before physical Wi-Fi', networks: [hyperV, wifi], expected: wifi.IPADDRESS},
+      {label: 'adapter order does not change the IP', networks: [wifi, hyperV], expected: wifi.IPADDRESS},
+      {label: 'physical with gateway wins over another active physical', networks: [
+        {DESCRIPTION: 'Intel Ethernet', IPADDRESS: '10.20.0.10', STATUS: 'Up'}, wifi,
+      ], expected: wifi.IPADDRESS},
+      {label: 'disconnected physical is ignored', networks: [
+        {...wifi, STATUS: 'Disconnected'}, {DESCRIPTION: 'Realtek Ethernet', IPADDRESS: '10.0.0.30', STATUS: 'Up'},
+      ], expected: '10.0.0.30'},
+      {label: 'invalid, loopback and APIPA addresses are ignored', networks: [
+        {DESCRIPTION: 'Intel Ethernet', IPADDRESS: '999.1.1.1,127.0.0.1,169.254.5.1,0.0.0.0,224.0.0.1'}, wifi,
+      ], expected: wifi.IPADDRESS},
+      {label: 'unknown status is supported', networks: [{...wifi, STATUS: undefined}], expected: wifi.IPADDRESS},
+      {label: 'equal physical candidates preserve reported IP', networks: [wifi,
+        {...wifi, DESCRIPTION: 'Realtek Ethernet', IPADDRESS: '192.168.112.1'},
+      ], expected: '192.168.112.1'},
+      {label: 'VPN and virtual interfaces do not become primary', networks: [hyperV,
+        {...wifi, DESCRIPTION: 'WireGuard Tunnel'}, {...wifi, DESCRIPTION: 'VMware Virtual Ethernet Adapter'},
+      ], expected: undefined},
+      {label: 'empty network section preserves old inventories', networks: [], expected: '192.168.112.1'},
+      {label: 'missing network section preserves old inventories', networks: undefined, expected: '192.168.112.1'},
+    ];
+    for (const fixture of ipCases) {
+      networkFixture = {hardware: {IPADDR: '192.168.112.1'}, networks: fixture.networks};
+      const list = await (await call('/api/ocs/computers')).json();
+      const detail = await (await call('/api/ocs/computers/1')).json();
+      assert.equal(list[0].ip, fixture.expected, fixture.label + ' (list)');
+      assert.equal(detail.sections.hardware[0].IPADDR, fixture.expected ?? null, fixture.label + ' (detail)');
+      assert.equal(detail.sections.networks.length, fixture.networks?.length ?? 0, 'All interfaces remain in network details');
+    }
+    networkFixture = undefined;
     mode = 'dictionary';
     assert.equal((await (await call('/api/ocs/computers/1')).json()).sections.softwares[0].NAME, 'Resolved from dictionary');
     mode = 'section-needed';

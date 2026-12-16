@@ -6,6 +6,7 @@ import { OCS_DETAIL_SECTIONS, type OcsComputerDetail, type OcsRecord } from './s
 
 import express, { Request, Response, NextFunction } from 'express';
 import path from 'path';
+import { isIP } from 'node:net';
 import { fileURLToPath } from 'url';
 import { hkdfSync, randomBytes, createCipheriv, createDecipheriv, createHash } from 'crypto';
 import pg from 'pg';
@@ -2465,6 +2466,36 @@ app.get('/api/ocs/computers', requireReadAccess, route(async (req, res) => {
   await queryOcs(res, base, start, 20, ocsAuthorization(config));
 }));
 
+function ocsPrimaryIp(computer: Record<string, any>): string | undefined {
+  const reported = typeof computer.hardware?.IPADDR === 'string' ? computer.hardware.IPADDR.trim() : undefined;
+  const networks = computer.networks;
+  // Inventários antigos podem não trazer as interfaces; nesse caso preservamos o IP informado.
+  if (!Array.isArray(networks) || networks.length === 0) return reported;
+  const usableIp = (value: string) => {
+    if (isIP(value) === 4) {
+      const [first, second] = value.split('.').map(Number);
+      return first > 0 && first !== 127 && first < 224 && !(first === 169 && second === 254);
+    }
+    return isIP(value) === 6 && !/^(::|::1|fe[89ab][0-9a-f]:|ff)/i.test(value);
+  };
+  const addresses = (value: unknown) => typeof value === 'string'
+    ? value.split(/[\s,;]+/).filter(usableIp) : [];
+  const virtual = /hyper[ -]?v|vethernet|virtual|vmware|vpn|\b(tap|tun|loopback|docker|bridge|bluetooth|teredo|isatap)\b|wireguard|wan miniport|wi-?fi direct/i;
+  const disconnected = /\b(down|disconnected|disabled|desconectad[oa]|desativad[oa])\b|not connected|media disconnected/i;
+  const connected = /^(up|connected|conectad[oa]|operational)$/i;
+  const candidates = networks.flatMap(network => {
+    if (!network || typeof network !== 'object' || virtual.test(`${network.DESCRIPTION || ''} ${network.TYPE || ''}`)
+      || disconnected.test(String(network.STATUS || ''))) return [];
+    const hasGateway = addresses(network.IPGATEWAY).length > 0;
+    return addresses(network.IPADDRESS).map(ip => ({
+      ip,
+      score: (hasGateway ? 100 : 0) + (connected.test(String(network.STATUS || '').trim()) ? 10 : 0)
+        + (isIP(ip) === 4 ? 2 : 0) + (ip === reported ? 1 : 0),
+    }));
+  });
+  return candidates.sort((a, b) => b.score - a.score)[0]?.ip;
+}
+
 function hasOcsSoftwareName(entry: Record<string, unknown>) {
   const name = entry.NAME ?? entry.name;
   return typeof name === 'string' && name.trim().length > 0;
@@ -2517,7 +2548,8 @@ app.get('/api/ocs/computers/:id', requireReadAccess, route(async (req, res) => {
     detail.sections[section.id] = entries.map((entry: Record<string, unknown>) => {
       const record: OcsRecord = {};
       for (const field of Object.keys(section.fields)) {
-        const value = section.id === 'softwares' ? entry?.[field] ?? entry?.[field.toLowerCase()] : entry?.[field];
+        const value = section.id === 'hardware' && field === 'IPADDR' ? ocsPrimaryIp(computer)
+          : section.id === 'softwares' ? entry?.[field] ?? entry?.[field.toLowerCase()] : entry?.[field];
         record[field] = typeof value === 'string' || typeof value === 'number' ? value : null;
       }
       return record;
@@ -2567,7 +2599,7 @@ async function queryOcs(res: Response, base: string, start: number, limit: numbe
     const rows = Object.values(payload ?? {}).map((entry: any) => {
       const hardware = entry.hardware;
       if (!hardware?.ID) throw new Error();
-      return {id: String(hardware.ID), name: hardware.NAME, os: hardware.OSNAME, ip: hardware.IPADDR};
+      return {id: String(hardware.ID), name: hardware.NAME, os: hardware.OSNAME, ip: ocsPrimaryIp(entry)};
     });
     res.json(limit === 1 ? {success: true, empty: rows.length === 0} : rows);
   } catch (error) {
