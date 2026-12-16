@@ -42,3 +42,16 @@ jobs:
 
       - name: Build de produÃ§Ã£o
         run: npm run build
+
+
+      - name: Construir imagem Docker de produção
+        run: docker build -t iane-runtime-check .
+
+      - name: Verificar inicialização do backend na imagem final
+        run: |
+          docker run --rm --read-only --tmpfs /tmp \
+            -e NODE_ENV=test -e SKIP_VITE=true -e ALLOW_MEMORY_FALLBACK=true \
+            -e JWT_SECRET=ci-secret-apenas-para-testes \
+            -e INITIAL_ADMIN_PASSWORD=ci-runtime-test \
+            iane-runtime-check node_modules/.bin/tsx -e \
+            'import("./server.ts").then(async ({startServer}) => { const server = await startServer(); try { const response = await fetch("http://127.0.0.1:3000/api/health"); if (!response.ok) throw new Error("health check failed"); } finally { server.close(); } }).catch(error => { console.error(error); process.exit(1); })'
