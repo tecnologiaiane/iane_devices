@@ -16,6 +16,11 @@ test('OCS details reuse credentials, select the requested computer and filter re
     if (req.url === '/ocsapi/v1/computers?start=0&limit=20') {
       res.end(JSON.stringify({'1': {hardware: {ID: 1, NAME: 'PC-01'}}})); return;
     }
+    if (req.url === '/ocsapi/v1/computer/1/software') {
+      if (mode === 'section-failure') {res.writeHead(500).end(); return;}
+      res.end(JSON.stringify({'1': {software: [{NAME: 'Resolved from section', VERSION: '2.0', PUBLISHER: 'Publisher'}]}}));
+      return;
+    }
     assert.equal(req.url, '/ocsapi/v1/computer/1');
     const computer = {
       hardware: {ID: mode === 'wrong-id' ? 2 : 1, NAME: 'PC-01', USERID: 'user', SECRET: 'hidden'},
@@ -24,6 +29,11 @@ test('OCS details reuse credentials, select the requested computer and filter re
       software: [{NAME: 'Example', VERSION: '1.0'}],
       privateSection: [{PASSWORD: 'hidden'}],
     };
+    if (['dictionary', 'section-needed', 'section-failure'].includes(mode)) {
+      Object.assign(computer, {software: [{ID: 1, NAME_ID: 7, VERSION_ID: 8, PUBLISHER_ID: 9}]});
+    }
+    if (mode === 'dictionary') Object.assign(computer, {'': [{ID: 1, NAME: 'Resolved from dictionary', VERSION: '3.0'}]});
+    if (mode === 'lowercase') Object.assign(computer, {software: [{name: 'Lowercase software', version: '4.0', publisher: 'Publisher'}]});
     const payload = JSON.stringify(mode === 'missing' ? null : {'1': computer});
     res.end(mode === 'encoded' ? JSON.stringify(payload) : payload);
   });
@@ -65,6 +75,16 @@ test('OCS details reuse credentials, select the requested computer and filter re
     assert.equal(JSON.stringify(data).includes('hidden'), false);
     assert.equal(data.sections.privateSection, undefined);
     assert.equal((await (await call('/api/ocs/computers')).json())[0].name, 'PC-01');
+    mode = 'dictionary';
+    assert.equal((await (await call('/api/ocs/computers/1')).json()).sections.softwares[0].NAME, 'Resolved from dictionary');
+    mode = 'section-needed';
+    assert.equal((await (await call('/api/ocs/computers/1')).json()).sections.softwares[0].NAME, 'Resolved from section');
+    mode = 'lowercase';
+    assert.equal((await (await call('/api/ocs/computers/1')).json()).sections.softwares[0].NAME, 'Lowercase software');
+    mode = 'section-failure';
+    const partial = await (await call('/api/ocs/computers/1')).json();
+    assert.equal(partial.sections.bios[0].SSN, 'SN-01');
+    assert.ok(partial.softwareWarning);
     mode = 'encoded';
     assert.equal((await call('/api/ocs/computers/1')).status, 200);
     mode = 'missing';
