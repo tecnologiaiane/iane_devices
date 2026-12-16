@@ -1,4 +1,4 @@
-import { printTable } from '../utils/printTable';
+import { downloadTablePdf } from '../utils/downloadTablePdf';
 import { apiClient } from '../services/apiClient';
 import React, { useEffect, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
@@ -41,6 +41,7 @@ function buildExportRows<T>(data: T[], exportColumns: ExportColumn<T>[]): (strin
 /** Botão de exportação das listagens, com relatório PDF opcional. */
 export function DownloadMenu<T>({ fileName, data, exportColumns, disabled = false, pdfTitle }: DownloadMenuProps<T>) {
 	const [isOpen, setIsOpen] = useState(false);
+	const [exporting, setExporting] = useState(false);
 	const menuRef = useRef<HTMLDivElement>(null);
 
 	useEffect(() => {
@@ -59,15 +60,20 @@ export function DownloadMenu<T>({ fileName, data, exportColumns, disabled = fals
 		};
 	}, [isOpen]);
 
-	const handleExport = (format: ExportFormat) => {
+	const handleExport = async (format: ExportFormat) => {
 		const rows = buildExportRows(data, exportColumns);
 		const baseName = `${fileName}_${todayISO()}`;
 
-		if (disabled) return;
+		if (disabled || exporting) return;
 		if (format === 'pdf') {
 			setIsOpen(false);
-			if (!printTable(pdfTitle || fileName, baseName, rows)) {
-				apiClient.notify({type: 'warning', title: 'Relatório PDF', message: 'Permita a abertura da janela de relatório neste site e tente novamente.'});
+			setExporting(true);
+			try {
+				await downloadTablePdf(pdfTitle || fileName, baseName, rows);
+			} catch {
+				apiClient.notify({type: 'error', title: 'Relatório PDF', message: 'Não foi possível gerar o PDF. Tente novamente.'});
+			} finally {
+				setExporting(false);
 			}
 			return;
 		}
@@ -87,14 +93,14 @@ export function DownloadMenu<T>({ fileName, data, exportColumns, disabled = fals
 		<div className="relative shrink-0" ref={menuRef}>
 			<button
 				type="button"
-				disabled={disabled}
+				disabled={disabled || exporting}
 				onClick={() => setIsOpen((open) => !open)}
 				aria-haspopup="menu"
 				aria-expanded={isOpen}
 				className="inline-flex items-center gap-1.5 radius-base border border-border-subtle bg-surface-card px-2.5 py-1.5 text-xs font-medium text-text-primary hover:bg-surface-subtle disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus:border-brand-blue-action focus:ring-2 focus:ring-brand-blue-action/15 transition-colors"
 			>
 				<Download className="w-3.5 h-3.5" />
-				<span>Download</span>
+				<span>{exporting ? 'Gerando PDF…' : 'Download'}</span>
 				<ChevronDown className={cn('w-3 h-3 text-text-muted transition-transform', isOpen && 'rotate-180')} />
 			</button>
 
@@ -102,7 +108,7 @@ export function DownloadMenu<T>({ fileName, data, exportColumns, disabled = fals
 				<div role="menu" className="absolute right-0 z-50 mt-1 w-44 overflow-hidden radius-lg border border-border-subtle bg-surface-card py-1 shadow-lg">
 					<button
 						type="button"
-						disabled={disabled}
+						disabled={disabled || exporting}
 						role="menuitem"
 						onClick={() => handleExport('csv')}
 						className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-text-primary hover:bg-surface-subtle transition-colors"
@@ -112,7 +118,7 @@ export function DownloadMenu<T>({ fileName, data, exportColumns, disabled = fals
 					</button>
 					<button
 						type="button"
-						disabled={disabled}
+						disabled={disabled || exporting}
 						role="menuitem"
 						onClick={() => handleExport('xlsx')}
 						className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-text-primary hover:bg-surface-subtle transition-colors"
@@ -120,7 +126,7 @@ export function DownloadMenu<T>({ fileName, data, exportColumns, disabled = fals
 						<FileSpreadsheet className="w-3.5 h-3.5 text-brand-blue-action" />
 						Formato Excel
 					</button>
-					{pdfTitle && <button type="button" role="menuitem" disabled={disabled}
+					{pdfTitle && <button type="button" role="menuitem" disabled={disabled || exporting}
 						onClick={() => handleExport('pdf')}
 						className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-text-primary hover:bg-surface-subtle transition-colors">
 						<FileText className="w-3.5 h-3.5 text-brand-blue-action" />
