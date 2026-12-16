@@ -1,3 +1,4 @@
+import { ScreenLoading } from '../components/ScreenLoading';
 import { OcsSettings } from '../components/OcsSettings';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { dataService } from '../services/dataStorage';
@@ -193,6 +194,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 		database: string;
 		environment: string;
 	} | null>(null);
+	const [initialLoading, setInitialLoading] = useState(true);
 	const [isCheckingHealth, setIsCheckingHealth] = useState(false);
 	const [lastHealthCheck, setLastHealthCheck] = useState<Date | null>(null);
 	const [isDbDropdownOpen, setIsDbDropdownOpen] = useState(false);
@@ -362,19 +364,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 	};
 
 	useEffect(() => {
-		void checkHealth();
-		const timer = window.setInterval(() => {
-			void checkHealth();
-		}, 30000);
-
-		if (canManageUsers) {
-			void loadUsers();
-		}
-		if (isAdmin) {
-			void loadBackups();
-		}
-
-		return () => window.clearInterval(timer);
+		let active = true;
+		void Promise.all([
+			checkHealth(),
+			canManageUsers ? loadUsers() : Promise.resolve(),
+			isAdmin ? loadBackups() : Promise.resolve(),
+		]).finally(() => { if (active) setInitialLoading(false); });
+		const timer = window.setInterval(() => { void checkHealth(); }, 30000);
+		return () => {
+			active = false;
+			window.clearInterval(timer);
+		};
 	}, []);
 
 	useEffect(() => {
@@ -690,6 +690,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 		: dbConnected
 		? 'Banco conectado'
 		: 'Banco desconectado';
+
+	if (initialLoading) return <ScreenLoading label="Carregando configurações" />;
 
 	return (
 		<div className="space-y-5">

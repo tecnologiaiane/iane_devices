@@ -1,3 +1,4 @@
+import { ScreenLoading } from './components/ScreenLoading';
 import { ComputersView } from './views/ComputersView';
 import React, { useState } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
@@ -56,27 +57,7 @@ const TermViewerModal = React.lazy(() =>
   import('./components/modals/TermViewerModal').then((m) => ({ default: m.TermViewerModal }))
 );
 
-const ViewFallback: React.FC = () => (
-  <div className="animate-pulse space-y-4" role="status" aria-label="Carregando…">
-    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-      {Array.from({ length: 4 }).map((_, i) => (
-        <div key={i} className="h-24 radius-lg border border-border-subtle bg-surface-card p-4">
-          <div className="h-3 w-24 rounded bg-surface-subtle" />
-          <div className="mt-3 h-6 w-16 rounded bg-surface-subtle" />
-        </div>
-      ))}
-    </div>
-    <div className="radius-lg border border-border-subtle bg-surface-card p-4">
-      <div className="h-3 w-32 rounded bg-surface-subtle" />
-      <div className="mt-4 space-y-2">
-        {Array.from({ length: 6 }).map((_, i) => (
-          <div key={i} className="h-8 rounded bg-surface-subtle/70" />
-        ))}
-      </div>
-    </div>
-    <span className="sr-only">Carregando…</span>
-  </div>
-);
+const ViewFallback = () => <ScreenLoading />;
 
 const tabToPath: Record<NavTab, string> = {
   computadores: '/computadores',
@@ -162,6 +143,9 @@ export default function App() {
   );
   const [isMobileNavOpen, setIsMobileNavOpen] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
+  const [loadedScreen, setLoadedScreen] = useState('');
+  const screenKey = currentUser ? currentUser.id + '/' + activeTab + '/' + location.key : '';
+  const isScreenLoading = activeTab !== 'computadores' && loadedScreen !== screenKey;
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
 
   const handleToggleSidebarCollapse = () => {
@@ -239,11 +223,25 @@ export default function App() {
     });
   }, []);
 
-  // Sincronização inicial com o banco PostgreSQL (somente com sessão autenticada)
+  // Aguarda os dados oficiais antes de montar cada tela que usa o cache compartilhado.
   React.useEffect(() => {
-    if (!currentUser) return;
-    dataService.syncWithServer().then(() => setRefreshKey(k => k + 1));
-  }, [currentUser]);
+    if (!currentUser || activeTab === 'computadores') return;
+    let active = true;
+    const load = async () => {
+      try {
+        await Promise.all([dataService.syncWithServer(), dataService.fetchCatalogs()]);
+      } catch (error) {
+        console.warn('Não foi possível atualizar os dados da tela:', error);
+      } finally {
+        if (active) {
+          setRefreshKey(key => key + 1);
+          setLoadedScreen(screenKey);
+        }
+      }
+    };
+    void load();
+    return () => { active = false; };
+  }, [currentUser, activeTab, screenKey]);
 
   // Rotas protegidas: sem sessão, manda para /login guardando o caminho de origem
   React.useEffect(() => {
@@ -411,7 +409,6 @@ export default function App() {
           triggerRefresh();
           // O redirecionamento para o caminho de origem é feito pelo efeito de rota acima,
           // evitando duas navegações concorrentes no mesmo commit.
-          dataService.syncWithServer().then(() => setRefreshKey(k => k + 1));
         }}
       />
     );
@@ -468,7 +465,7 @@ export default function App() {
               {PAGE_TITLES[activeTab]}
             </h1>
           </div>
-          <React.Suspense fallback={<ViewFallback />}>
+          {isScreenLoading ? <ScreenLoading label={`Carregando ${PAGE_TITLES[activeTab].toLocaleLowerCase("pt-BR")}`} /> : <React.Suspense fallback={<ViewFallback />}>
           {activeTab === 'dashboard' && (
             <DashboardView
               key={refreshKey}
@@ -538,7 +535,7 @@ export default function App() {
               currentUser={currentUser}
             />
           )}
-          </React.Suspense>
+          </React.Suspense>}
         </main>
       </div>
 
