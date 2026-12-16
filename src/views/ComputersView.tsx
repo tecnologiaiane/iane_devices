@@ -10,13 +10,14 @@ import { DataTable } from '../components/DataTable';
 interface Computer {
   id: string;
   name?: string;
+  user?: string;
   os?: string;
   ip?: string;
 }
 
 const exportColumns: ExportColumn<Computer>[] = [
-  {header: 'ID OCS', value: computer => computer.id},
   {header: 'Computador', value: computer => computer.name || ''},
+  {header: 'Usuário', value: computer => computer.user || ''},
   {header: 'Sistema operacional', value: computer => computer.os || ''},
   {header: 'IP', value: computer => computer.ip || ''},
 ];
@@ -166,11 +167,11 @@ export function ComputersView() {
     </div>}
 
     <DataTable onRowClick={setSelected} columns={[
-      {key: 'id', header: 'ID OCS', render: row => row.id},
       {key: 'name', header: 'Computador', render: row => <button type="button"
         className="text-left font-semibold text-brand-blue-action hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-blue-action"
         aria-label={`Ver detalhes de ${row.name || row.id}`}
         onClick={event => {event.stopPropagation(); setSelected(row);}}>{row.name || '—'}</button>},
+      {key: 'user', header: 'Usuário', render: row => row.user || '—'},
       {key: 'os', header: 'Sistema operacional', render: row => row.os || '—'},
       {key: 'ip', header: 'IP', render: row => row.ip || '—'},
     ]} rows={pageRows} rowKey={row => row.id} caption="Computadores do OCS"
