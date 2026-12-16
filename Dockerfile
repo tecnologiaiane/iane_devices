@@ -44,6 +44,7 @@ COPY server.ts ./server.ts
 COPY init-db.sql ./init-db.sql
 # Configurações compartilhadas importadas pelo backend em runtime.
 COPY src/config ./src/config
+COPY src/types/ocs.ts ./src/types/ocs.ts
 
 # Pasta das cópias de segurança (montada como volume no docker-compose)
 RUN mkdir -p /app/backups && chown node:node /app/backups
