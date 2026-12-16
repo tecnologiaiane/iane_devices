@@ -35,6 +35,7 @@ psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-E
   GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE audit_logs TO iane_app;
   GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE system_catalogs TO iane_app;
   GRANT SELECT, INSERT ON TABLE public.computer_maintenances TO iane_app;
+  GRANT SELECT, INSERT, UPDATE ON TABLE public.computer_remote_access TO iane_app;
 
   GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO iane_app;
 EOSQL
