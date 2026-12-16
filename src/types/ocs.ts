@@ -3,6 +3,7 @@ export type OcsRecord = Record<string, OcsValue>;
 export interface OcsComputerDetail {
   id: string;
   sections: Record<string, OcsRecord[]>;
+  softwareWarning?: string;
 }
 export interface OcsSection {
   id: string;

@@ -2465,6 +2465,24 @@ app.get('/api/ocs/computers', requireReadAccess, route(async (req, res) => {
   await queryOcs(res, base, start, 20, ocsAuthorization(config));
 }));
 
+function hasOcsSoftwareName(entry: Record<string, unknown>) {
+  const name = entry.NAME ?? entry.name;
+  return typeof name === 'string' && name.trim().length > 0;
+}
+
+function ocsSoftwareRows(computer: Record<string, unknown>): Record<string, unknown>[] {
+  // Algumas versões do OCS colocam os nomes resolvidos na chave vazia.
+  const candidates = ['softwares', 'software', 'software_link', ''].map(key => {
+    const source = computer[key];
+    return Array.isArray(source)
+      ? source.filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry))
+      : [];
+  });
+  return candidates.find(entries => entries.length > 0 && entries.every(hasOcsSoftwareName))
+    || candidates.find(entries => entries.some(hasOcsSoftwareName))
+    || candidates.find(entries => entries.length > 0) || [];
+}
+
 app.get('/api/ocs/computers/:id', requireReadAccess, route(async (req, res) => {
   if (!/^[1-9][0-9]*$/.test(req.params.id)) return res.status(400).json({message: 'ID OCS inválido.'});
   const config = await readOcsConfig();
@@ -2477,13 +2495,29 @@ app.get('/api/ocs/computers/:id', requireReadAccess, route(async (req, res) => {
     throw new HttpError(502, 'O OCS retornou detalhes inválidos para este computador.');
   }
   const detail: OcsComputerDetail = {id: req.params.id, sections: {}};
+  let programs = ocsSoftwareRows(computer);
+  if (programs.length && programs.some(entry => !hasOcsSoftwareName(entry))) {
+    try {
+      const softwareUrl = new URL('computer/' + req.params.id + '/software', config.url.replace(/\/?$/, '/'));
+      const softwarePayload = await fetchOcs(softwareUrl, ocsAuthorization(config));
+      const resolvedComputer = softwarePayload?.[req.params.id];
+      if (!resolvedComputer || (resolvedComputer.hardware && String(resolvedComputer.hardware.ID) !== req.params.id)) {
+        throw new Error('Resposta de programas inválida.');
+      }
+      const resolvedPrograms = ocsSoftwareRows(resolvedComputer);
+      if (!resolvedPrograms.length || !resolvedPrograms.every(hasOcsSoftwareName)) throw new Error('Nomes ausentes no OCS.');
+      programs = resolvedPrograms;
+    } catch {
+      detail.softwareWarning = 'O OCS não retornou todos os nomes dos programas. Tente novamente ou confira a seção de softwares na API do OCS.';
+    }
+  }
   for (const section of OCS_DETAIL_SECTIONS) {
-    const source = computer[section.id] ?? (section.id === 'softwares' ? computer.software : undefined);
+    const source = section.id === 'softwares' ? programs : computer[section.id];
     const entries = Array.isArray(source) ? source : source ? [source] : [];
     detail.sections[section.id] = entries.map((entry: Record<string, unknown>) => {
       const record: OcsRecord = {};
       for (const field of Object.keys(section.fields)) {
-        const value = entry?.[field];
+        const value = section.id === 'softwares' ? entry?.[field] ?? entry?.[field.toLowerCase()] : entry?.[field];
         record[field] = typeof value === 'string' || typeof value === 'number' ? value : null;
       }
       return record;
