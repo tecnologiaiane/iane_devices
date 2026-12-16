@@ -1,3 +1,4 @@
+import { ScreenLoading } from '../components/ScreenLoading';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Catalogs, Collaborator, Device, PhoneLine, RequestRecord, RequestType, User } from '../types';
 import { dataService } from '../services/dataStorage';
@@ -184,6 +185,7 @@ function getRequestDetails(request: RequestRecord): string[] {
 
 export const RequestsView: React.FC<RequestsViewProps> = ({ currentUser }) => {
   const toast = useToast();
+  const [isLoading, setIsLoading] = useState(true);
   const [requests, setRequests] = useState<RequestRecord[]>(() => dataService.getRequests());
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState('todos');
@@ -205,9 +207,11 @@ export const RequestsView: React.FC<RequestsViewProps> = ({ currentUser }) => {
 
   useEffect(() => {
     let mounted = true;
+    setIsLoading(true);
     dataService.fetchRequests()
       .then((records) => { if (mounted) setRequests(records); })
-      .catch(() => { if (mounted) setLoadError('Não foi possível carregar as solicitações.'); });
+      .catch(() => { if (mounted) setLoadError('Não foi possível carregar as solicitações.'); })
+      .finally(() => { if (mounted) setIsLoading(false); });
     return () => { mounted = false; };
   }, [currentUser.id]);
 
@@ -325,6 +329,8 @@ export const RequestsView: React.FC<RequestsViewProps> = ({ currentUser }) => {
       ),
     },
   ];
+
+  if (isLoading) return <ScreenLoading label="Carregando solicitações" />;
 
   return (
     <div className="space-y-5">
