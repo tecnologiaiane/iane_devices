@@ -1,5 +1,4 @@
 import { DownloadMenu, type ExportColumn } from '../components/DownloadMenu';
-import { ComputerDetail } from '../components/ComputerDetail';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, ChevronLeft, ChevronRight, Loader2, Monitor, RefreshCw, Search } from 'lucide-react';
 import { apiClient } from '../services/apiClient';
@@ -26,7 +25,6 @@ const PAGE_SIZE = 20;
 const normalize = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('pt-BR').trim();
 
 export function ComputersView() {
-  const [selected, setSelected] = useState<Computer | null>(null);
   const [rows, setRows] = useState<Computer[]>([]);
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
@@ -166,11 +164,12 @@ export function ComputersView() {
       <span>{error}</span>
     </div>}
 
-    <DataTable onRowClick={setSelected} columns={[
-      {key: 'name', header: 'Computador', render: row => <button type="button"
+    <DataTable onRowClick={row => window.open(`/computadores/${encodeURIComponent(row.id)}`, '_blank', 'noopener,noreferrer')} columns={[
+      {key: 'name', header: 'Computador', render: row => <a
+        href={`/computadores/${encodeURIComponent(row.id)}`} target="_blank" rel="noopener noreferrer"
         className="text-left font-semibold text-brand-blue-action hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-blue-action"
-        aria-label={`Ver detalhes de ${row.name || row.id}`}
-        onClick={event => {event.stopPropagation(); setSelected(row);}}>{row.name || '—'}</button>},
+        aria-label={`Ver detalhes de ${row.name || row.id} em nova aba`}
+        onClick={event => event.stopPropagation()}>{row.name || '—'}</a>},
       {key: 'user', header: 'Usuário', render: row => row.user || '—'},
       {key: 'os', header: 'Sistema operacional', render: row => row.os || '—'},
       {key: 'ip', header: 'IP', render: row => row.ip || '—'},
@@ -197,6 +196,5 @@ export function ComputersView() {
         </Button>
       </div>
     </div>}
-    {selected && <ComputerDetail key={selected.id} id={selected.id} name={selected.name || selected.id} onClose={() => setSelected(null)} />}
   </div>;
 }

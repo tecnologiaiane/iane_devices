@@ -16,6 +16,9 @@ import { Menu } from 'lucide-react';
 const DashboardView = React.lazy(() =>
   import('./views/DashboardView').then((m) => ({ default: m.DashboardView }))
 );
+const ComputerDetail = React.lazy(() =>
+  import('./components/ComputerDetail').then((m) => ({ default: m.ComputerDetail }))
+);
 const DevicesView = React.lazy(() =>
   import('./views/DevicesView').then((m) => ({ default: m.DevicesView }))
 );
@@ -102,6 +105,7 @@ const pathToTab: Record<string, NavTab> = {
 
 const SIDEBAR_COLLAPSED_KEY = 'iane_sidebar_collapsed_v1';
 const THEME_KEY = 'iane_theme_v1';
+const computerIdFromPath = (path: string) => /^\/computadores\/([1-9][0-9]{0,49})$/.exec(path)?.[1];
 
 type Theme = 'light' | 'dark';
 
@@ -132,7 +136,8 @@ export default function App() {
   const location = useLocation();
   const [currentUser, setCurrentUser] = useState<User | null>(() => authService.getCurrentUser());
   const normalizedPath = location.pathname.replace(/\/+$/, '') || '/';
-  const activeTab = pathToTab[normalizedPath] || 'dashboard';
+  const computerId = computerIdFromPath(normalizedPath);
+  const activeTab = computerId ? 'computadores' : pathToTab[normalizedPath] || 'dashboard';
   const setActiveTab = (tab: NavTab) => {
     navigate(tabToPath[tab]);
   };
@@ -257,7 +262,7 @@ export default function App() {
   React.useEffect(() => {
     if (!currentUser || normalizedPath !== '/login') return;
     const from = (location.state as { from?: string } | null)?.from;
-    const target = from && from !== '/login' && pathToTab[from] ? from : tabToPath.dashboard;
+    const target = from && from !== '/login' && (pathToTab[from] || computerIdFromPath(from)) ? from : tabToPath.dashboard;
     navigate(target, { replace: true });
   }, [currentUser, normalizedPath, navigate, location.state]);
 
@@ -265,10 +270,10 @@ export default function App() {
   React.useEffect(() => {
     if (!currentUser) return;
     if (normalizedPath === '/login') return;
-    if (!pathToTab[normalizedPath] || normalizedPath === '/') {
+    if ((!pathToTab[normalizedPath] && !computerId) || normalizedPath === '/') {
       navigate(tabToPath.dashboard, { replace: true });
     }
-  }, [currentUser, normalizedPath, navigate]);
+  }, [currentUser, normalizedPath, computerId, navigate]);
 
   // Guarda de rota / permissão: se usuário não tem permissão para a aba ativa, redireciona para dashboard
   React.useEffect(() => {
@@ -462,7 +467,7 @@ export default function App() {
               <Menu className="w-4 h-4" />
             </button>
             <h1 className="text-xl sm:text-2xl font-semibold text-text-primary tracking-[-0.01em]">
-              {PAGE_TITLES[activeTab]}
+              {computerId ? 'Detalhes do computador' : PAGE_TITLES[activeTab]}
             </h1>
           </div>
           {isScreenLoading ? <ScreenLoading label={`Carregando ${PAGE_TITLES[activeTab].toLocaleLowerCase("pt-BR")}`} /> : <React.Suspense fallback={<ViewFallback />}>
@@ -474,7 +479,7 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'computadores' && <ComputersView />}
+          {activeTab === 'computadores' && (computerId ? <ComputerDetail key={computerId} id={computerId} /> : <ComputersView />)}
           {activeTab === 'dispositivos' && (
             <DevicesView
               key={refreshKey}
