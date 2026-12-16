@@ -21,7 +21,7 @@ export interface DeviceGeneralInfoProps extends ComponentProps<'div'> {
 	status: string
 }
 
-function InfoItem({
+export function InfoItem({
 	label,
 	children,
 	mono = false,

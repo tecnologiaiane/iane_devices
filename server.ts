@@ -1,3 +1,4 @@
+import { OCS_DETAIL_SECTIONS, type OcsComputerDetail, type OcsRecord } from './src/types/ocs';
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
@@ -2464,6 +2465,33 @@ app.get('/api/ocs/computers', requireReadAccess, route(async (req, res) => {
   await queryOcs(res, base, start, 20, ocsAuthorization(config));
 }));
 
+app.get('/api/ocs/computers/:id', requireReadAccess, route(async (req, res) => {
+  if (!/^[1-9][0-9]*$/.test(req.params.id)) return res.status(400).json({message: 'ID OCS inválido.'});
+  const config = await readOcsConfig();
+  if (!config.url) return res.status(503).json({message: 'Configure a integração OCS em Configurações.'});
+  const url = new URL('computer/' + req.params.id, config.url.replace(/\/?$/, '/'));
+  const payload = await fetchOcs(url, ocsAuthorization(config));
+  const computer = payload?.[req.params.id];
+  if (!computer) return res.status(404).json({message: 'Computador não encontrado no OCS.'});
+  if (!computer.hardware || String(computer.hardware.ID) !== req.params.id) {
+    throw new HttpError(502, 'O OCS retornou detalhes inválidos para este computador.');
+  }
+  const detail: OcsComputerDetail = {id: req.params.id, sections: {}};
+  for (const section of OCS_DETAIL_SECTIONS) {
+    const source = computer[section.id] ?? (section.id === 'softwares' ? computer.software : undefined);
+    const entries = Array.isArray(source) ? source : source ? [source] : [];
+    detail.sections[section.id] = entries.map((entry: Record<string, unknown>) => {
+      const record: OcsRecord = {};
+      for (const field of Object.keys(section.fields)) {
+        const value = entry?.[field];
+        record[field] = typeof value === 'string' || typeof value === 'number' ? value : null;
+      }
+      return record;
+    });
+  }
+  res.set('Cache-Control', 'no-store').json(detail);
+}));
+
 app.post('/api/settings/ocs/test', requireAdmin, route(async (req, res) => {
   const url = parseOcsUrl(req.body.url);
   if (!url) return res.status(400).json({message: 'Informe uma URL HTTP ou HTTPS sem credenciais, parâmetros ou fragmentos.'});
@@ -2472,27 +2500,44 @@ app.post('/api/settings/ocs/test', requireAdmin, route(async (req, res) => {
   await queryOcs(res, url.href, 0, 1, ocsAuthorization(config));
 }));
 
+async function fetchOcs(url: URL, authorization?: string) {
+  const headers: Record<string, string> = {Accept: 'application/json'};
+  if (authorization) headers.Authorization = authorization;
+  else if (process.env.OCS_AUTHORIZATION && (process.env.OCS_API_URL || process.env.CS_API_URL)
+    && url.origin === new URL(process.env.OCS_API_URL || process.env.CS_API_URL!).origin) {
+    headers.Authorization = process.env.OCS_AUTHORIZATION;
+  }
+  let response: globalThis.Response;
+  try {
+    response = await fetch(url, {headers, redirect: 'error', signal: AbortSignal.timeout(8000)});
+  } catch {
+    throw new HttpError(502, 'Falha ao consultar o OCS. Confira o endereço e a conexão.');
+  }
+  if (!response.ok) throw new HttpError(502, 'OCS retornou HTTP ' + response.status);
+  try {
+    let payload = await response.json();
+    if (typeof payload === 'string') payload = JSON.parse(payload);
+    if (payload !== null && typeof payload !== 'object') throw new Error();
+    return payload;
+  } catch {
+    throw new HttpError(502, 'O OCS retornou um formato de inventário inválido.');
+  }
+}
+
 async function queryOcs(res: Response, base: string, start: number, limit: number, authorization?: string) {
   try {
     const url = new URL('computers', base.replace(/\/?$/, '/'));
     url.searchParams.set('start', String(start));
     url.searchParams.set('limit', String(limit));
-    const headers: Record<string,string> = {Accept: 'application/json'};
-    if (authorization) headers.Authorization = authorization;
-    else if (process.env.OCS_AUTHORIZATION && (process.env.OCS_API_URL || process.env.CS_API_URL) && url.origin === new URL(process.env.OCS_API_URL || process.env.CS_API_URL!).origin) headers.Authorization = process.env.OCS_AUTHORIZATION;
-    const response = await fetch(url, {headers, redirect: 'error', signal: AbortSignal.timeout(8000)});
-    if (!response.ok) return res.status(502).json({message: 'OCS retornou HTTP ' + response.status});
-    let payload = await response.json();
-    if (typeof payload === 'string') payload = JSON.parse(payload);
-    if (payload !== null && typeof payload !== 'object') throw new Error();
+    const payload = await fetchOcs(url, authorization);
     const rows = Object.values(payload ?? {}).map((entry: any) => {
       const hardware = entry.hardware;
       if (!hardware?.ID) throw new Error();
       return {id: String(hardware.ID), name: hardware.NAME, os: hardware.OSNAME, ip: hardware.IPADDR};
     });
     res.json(limit === 1 ? {success: true, empty: rows.length === 0} : rows);
-  } catch {
-    res.status(502).json({message: 'Falha ao consultar o OCS. Confira endereço, conexão e formato da resposta.'});
+  } catch (error) {
+    res.status(502).json({message: error instanceof HttpError ? error.message : 'Falha ao consultar o OCS. Confira endereço, conexão e formato da resposta.'});
   }
 }
 

@@ -1,3 +1,4 @@
+import { ComputerDetail } from '../components/ComputerDetail';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, ChevronLeft, ChevronRight, Loader2, Monitor, RefreshCw } from 'lucide-react';
 import { apiClient } from '../services/apiClient';
@@ -14,6 +15,7 @@ interface Computer {
 const PAGE_SIZE = 20;
 
 export function ComputersView() {
+  const [selected, setSelected] = useState<Computer | null>(null);
   const [rows, setRows] = useState<Computer[]>([]);
   const [start, setStart] = useState(0);
   const [busy, setBusy] = useState(true);
@@ -65,9 +67,12 @@ export function ComputersView() {
       <span>{error}</span>
     </div>}
 
-    <DataTable columns={[
+    <DataTable onRowClick={setSelected} columns={[
       {key: 'id', header: 'ID OCS', render: row => row.id},
-      {key: 'name', header: 'Computador', render: row => row.name || '—'},
+      {key: 'name', header: 'Computador', render: row => <button type="button"
+        className="text-left font-semibold text-brand-blue-action hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-blue-action"
+        aria-label={`Ver detalhes de ${row.name || row.id}`}
+        onClick={event => {event.stopPropagation(); setSelected(row);}}>{row.name || '—'}</button>},
       {key: 'os', header: 'Sistema operacional', render: row => row.os || '—'},
       {key: 'ip', header: 'IP', render: row => row.ip || '—'},
     ]} rows={rows} rowKey={row => row.id} caption="Computadores do OCS"
@@ -93,5 +98,6 @@ export function ComputersView() {
         </Button>
       </div>
     </div>}
+    {selected && <ComputerDetail key={selected.id} id={selected.id} name={selected.name || selected.id} onClose={() => setSelected(null)} />}
   </div>;
 }
