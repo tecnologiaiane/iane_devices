@@ -5,6 +5,16 @@ export interface OcsComputerDetail {
   sections: Record<string, OcsRecord[]>;
   softwareWarning?: string;
 }
+export interface PreventiveMaintenance {
+  id: string;
+  computerId: string;
+  performedOn: string;
+  technician: string;
+  service: string;
+  nextMaintenanceOn: string;
+  createdBy: string;
+  createdAt: string;
+}
 export interface OcsSection {
   id: string;
   label: string;

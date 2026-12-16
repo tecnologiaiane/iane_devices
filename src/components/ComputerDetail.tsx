@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, Search } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Search } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { apiClient } from '../services/apiClient';
-import { Modal } from './Modal';
+import { authService } from '../services/authService';
+import { ComputerMaintenances } from './ComputerMaintenances';
 import { Button } from './button';
 import { DeviceTabs } from './device-tabs';
 import { InfoItem } from './device-general-info';
@@ -15,6 +17,7 @@ const GROUPS = [
   {id: 'ocs-hardware', label: 'Hardware', sections: ['memories', 'storages', 'drives']},
   {id: 'ocs-network', label: 'Rede', sections: ['networks']},
   {id: 'ocs-software', label: 'Programas', sections: ['softwares']},
+  {id: 'ocs-maintenance', label: 'Manutenções preventivas', sections: []},
 ];
 
 function display(value: OcsValue | undefined, field: string) {
@@ -25,7 +28,7 @@ function display(value: OcsValue | undefined, field: string) {
   return String(value);
 }
 
-export function ComputerDetail({id, name, onClose}: {id: string; name: string; onClose: () => void}) {
+export function ComputerDetail({id}: {id: string}) {
   const [detail, setDetail] = useState<OcsComputerDetail | null>(null);
   const [activeTab, setActiveTab] = useState(GROUPS[0].id);
   const [busy, setBusy] = useState(true);
@@ -51,11 +54,25 @@ export function ComputerDetail({id, name, onClose}: {id: string; name: string; o
 
   const searchTerm = softwareSearch.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('pt-BR').trim();
   const bios = detail?.sections.bios?.[0];
+  const name = String(detail?.sections.hardware?.[0]?.NAME || 'Computador');
+  useEffect(() => {
+    const previous = document.title;
+    document.title = `${name} — IANE`;
+    return () => { document.title = previous; };
+  }, [name]);
   const group = GROUPS.find(group => group.id === activeTab)!;
-  return <Modal isOpen onClose={onClose} title={name}
-    subtitle={bios ? `${bios.SMANUFACTURER || 'Fabricante não informado'} · ${bios.SMODEL || 'Modelo não informado'} · Nº de série: ${bios.SSN || '—'}` : `ID OCS ${id}`}
-    maxWidth="4xl" className="max-w-4xl sm:max-w-4xl md:max-w-4xl lg:max-w-4xl xl:max-w-4xl [&_[data-slot=modal-header]]:bg-surface-subtle">
-    {busy ? <ScreenLoading label="Carregando detalhes do computador" /> : error ? (
+  return <div className="space-y-5">
+    <Button asChild variant="secondary" size="sm"><Link to="/computadores"><ArrowLeft aria-hidden="true" />Voltar para computadores</Link></Button>
+    <section className="radius-lg border border-border-subtle bg-surface-card shadow-sm overflow-hidden">
+      <header className="p-5 sm:p-6 border-b border-border-subtle bg-surface-subtle space-y-1">
+        <h2 className="text-sm font-semibold text-text-primary break-words">{name}</h2>
+        <p className="text-xs text-text-muted">{bios ? `${bios.SMANUFACTURER || 'Fabricante não informado'} · ${bios.SMODEL || 'Modelo não informado'} · Nº de série: ${bios.SSN || '—'}` : 'Inventário OCS'}</p>
+      </header>
+      <DeviceTabs tabs={GROUPS} activeId={activeTab} onTabChange={setActiveTab} />
+      <div role="tabpanel" id={`device-tabpanel-${activeTab}`} aria-labelledby={`device-tab-${activeTab}`}
+        tabIndex={0} className="space-y-5 p-5 sm:p-6 focus-visible:outline-none">
+    {activeTab === 'ocs-maintenance' ? <ComputerMaintenances computerId={id} canWrite={authService.hasPermission('dispositivos_edit')} />
+      : busy ? <ScreenLoading label="Carregando detalhes do computador" /> : error ? (
       <div role="alert" className="space-y-3">
         <p className="flex items-center gap-2 text-xs text-status-danger-fg">
           <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />{error}
@@ -63,9 +80,6 @@ export function ComputerDetail({id, name, onClose}: {id: string; name: string; o
         <Button variant="secondary" size="sm" onClick={() => setAttempt(value => value + 1)}>Tentar novamente</Button>
       </div>
     ) : detail && <>
-      <DeviceTabs tabs={GROUPS} activeId={activeTab} onTabChange={setActiveTab} className="-mx-5 -mt-5 sm:-mx-6 sm:-mt-6" />
-      <div role="tabpanel" id={`device-tabpanel-${activeTab}`} aria-labelledby={`device-tab-${activeTab}`}
-        tabIndex={0} className="space-y-5 pt-5 focus-visible:outline-none">
         {OCS_DETAIL_SECTIONS.filter(section => group.sections.includes(section.id)).map(section => {
           const allRecords = detail.sections[section.id] || [];
           const isSoftware = section.id === 'softwares';
@@ -107,7 +121,8 @@ export function ComputerDetail({id, name, onClose}: {id: string; name: string; o
                 empty={<p className="p-4 text-xs text-text-muted">{isSoftware && searchTerm ? 'Nenhum programa corresponde à busca.' : 'Informação não enviada pelo OCS.'}</p>} />}
           </section>;
         })}
-      </div>
     </>}
-  </Modal>;
+      </div>
+    </section>
+  </div>;
 }

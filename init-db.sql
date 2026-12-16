@@ -128,6 +128,21 @@ ALTER TABLE system_users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL
 
 CREATE INDEX IF NOT EXISTS idx_users_username ON system_users(username);
 
+-- Histórico de preventivas dos computadores OCS; separado por servidor de origem.
+CREATE TABLE IF NOT EXISTS computer_maintenances (
+    id VARCHAR(50) PRIMARY KEY,
+    source_key VARCHAR(64) NOT NULL,
+    computer_id VARCHAR(50) NOT NULL,
+    performed_on DATE NOT NULL,
+    technician VARCHAR(150) NOT NULL CHECK (length(trim(technician)) > 0),
+    service TEXT NOT NULL CHECK (length(trim(service)) BETWEEN 1 AND 5000),
+    next_maintenance_on DATE NOT NULL CHECK (next_maintenance_on >= performed_on),
+    created_by VARCHAR(150) NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS computer_maintenances_computer_date_idx
+    ON computer_maintenances (source_key, computer_id, performed_on DESC, created_at DESC);
+
 -- 7. TABELA DE AUDITORIA DE SISTEMA
 CREATE TABLE IF NOT EXISTS audit_logs (
     id VARCHAR(50) PRIMARY KEY,

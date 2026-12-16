@@ -1,4 +1,4 @@
-import { OCS_DETAIL_SECTIONS, type OcsComputerDetail, type OcsRecord } from './src/types/ocs';
+import { OCS_DETAIL_SECTIONS, type OcsComputerDetail, type OcsRecord, type PreventiveMaintenance } from './src/types/ocs';
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
@@ -209,6 +209,7 @@ const BACKUP_TABLES = [
   'terms_documents',
   'system_users',
   'audit_logs',
+  'computer_maintenances',
 ] as const;
 
 type BackupOrigin = 'manual' | 'scheduled';
@@ -237,6 +238,7 @@ const memoryStore = {
   terms: [] as any[],
   auditLogs: [] as any[],
   requests: [] as any[],
+  computerMaintenances: [] as (PreventiveMaintenance & {sourceKey: string})[],
   catalogs: null as Record<string, Array<{ id: string; name: string }>> | null,
 };
 
@@ -406,6 +408,21 @@ async function autoMigrateDatabase(client: pg.PoolClient) {
         catalogs JSONB NOT NULL DEFAULT '{}'::jsonb,
         updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
       );
+    `);
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS computer_maintenances (
+        id VARCHAR(50) PRIMARY KEY,
+        source_key VARCHAR(64) NOT NULL,
+        computer_id VARCHAR(50) NOT NULL,
+        performed_on DATE NOT NULL,
+        technician VARCHAR(150) NOT NULL CHECK (length(trim(technician)) > 0),
+        service TEXT NOT NULL CHECK (length(trim(service)) BETWEEN 1 AND 5000),
+        next_maintenance_on DATE NOT NULL CHECK (next_maintenance_on >= performed_on),
+        created_by VARCHAR(150) NOT NULL,
+        created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE INDEX IF NOT EXISTS computer_maintenances_computer_date_idx
+        ON computer_maintenances (source_key, computer_id, performed_on DESC, created_at DESC);
     `);
     const requestDecisionColumns = [
       `ALTER TABLE movement_requests ADD COLUMN IF NOT EXISTS status VARCHAR(50)`,
@@ -1014,7 +1031,7 @@ app.use((req, res, next) => {
 
 // Rotas de dados exigem o PostgreSQL. Sem banco, respondem 503 para que o front-end mantenha a gravação
 // na fila e tente de novo (antes o servidor respondia "sucesso" gravando só em memória).
-const DB_REQUIRED_PREFIXES = ['/api/devices', '/api/lines', '/api/collaborators', '/api/movements', '/api/requests', '/api/terms', '/api/catalogs', '/api/audit-logs', '/api/sync', '/api/database', '/api/backup'];
+const DB_REQUIRED_PREFIXES = ['/api/devices', '/api/lines', '/api/collaborators', '/api/movements', '/api/requests', '/api/terms', '/api/catalogs', '/api/audit-logs', '/api/sync', '/api/database', '/api/backup', '/api/computers/'];
 app.use((req, res, next) => {
   if (!ALLOW_MEMORY_FALLBACK && !isDbConnected && DB_REQUIRED_PREFIXES.some(p => req.path.startsWith(p))) {
     return res.status(503).json({
@@ -2556,6 +2573,79 @@ app.get('/api/ocs/computers/:id', requireReadAccess, route(async (req, res) => {
     });
   }
   res.set('Cache-Control', 'no-store').json(detail);
+}));
+
+async function maintenanceSource() {
+  const config = await readOcsConfig();
+  if (!config.url) throw new HttpError(503, 'Configure a integração OCS em Configurações.');
+  const canonical = new URL(config.url).href.replace(/\/+$/, '');
+  return {config, sourceKey: createHash('sha256').update(canonical).digest('hex')};
+}
+
+const maintenanceColumns = `id, computer_id AS "computerId", performed_on AS "performedOn",
+  technician, service, next_maintenance_on AS "nextMaintenanceOn", created_by AS "createdBy", created_at AS "createdAt"`;
+
+function validMaintenanceDate(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(value + 'T00:00:00Z');
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+app.get('/api/computers/:id/maintenances', requirePermission('dispositivos'), route(async (req, res) => {
+  if (!/^[1-9][0-9]{0,49}$/.test(req.params.id)) return res.status(400).json({message: 'ID OCS inválido.'});
+  const {sourceKey} = await maintenanceSource();
+  const records = pool && isDbConnected
+    ? (await pool.query(`SELECT ${maintenanceColumns} FROM computer_maintenances
+        WHERE source_key = $1 AND computer_id = $2 ORDER BY performed_on DESC, created_at DESC, id DESC`, [sourceKey, req.params.id])).rows
+    : memoryStore.computerMaintenances.filter(record => record.sourceKey === sourceKey && record.computerId === req.params.id)
+      .sort((a, b) => b.performedOn.localeCompare(a.performedOn) || b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id))
+      .map(({sourceKey: _sourceKey, ...record}) => record);
+  res.set('Cache-Control', 'no-store').json(records);
+}));
+
+app.post('/api/computers/:id/maintenances', requirePermission('dispositivos_edit'), route(async (req, res) => {
+  if (!/^[1-9][0-9]{0,49}$/.test(req.params.id)) return res.status(400).json({message: 'ID OCS inválido.'});
+  const {performedOn, technician, service, nextMaintenanceOn} = req.body || {};
+  if (!validMaintenanceDate(performedOn) || !validMaintenanceDate(nextMaintenanceOn)
+    || nextMaintenanceOn < performedOn || typeof technician !== 'string' || !technician.trim() || technician.trim().length > 150
+    || typeof service !== 'string' || !service.trim() || service.trim().length > 5000) {
+    return res.status(400).json({message: 'Informe datas válidas, técnico e serviço realizado. A próxima manutenção deve ser igual ou posterior à data realizada.'});
+  }
+  const {config, sourceKey} = await maintenanceSource();
+  const payload = await fetchOcs(new URL('computer/' + req.params.id, config.url.replace(/\/?$/, '/')), ocsAuthorization(config));
+  const hardware = payload?.[req.params.id]?.hardware;
+  if (!hardware) return res.status(404).json({message: 'Computador não encontrado no OCS.'});
+  if (String(hardware.ID) !== req.params.id) throw new HttpError(502, 'O OCS retornou detalhes inválidos para este computador.');
+  const user = (req as any).user;
+  const record: PreventiveMaintenance = {
+    id: 'mnt_' + randomBytes(16).toString('hex'), computerId: req.params.id,
+    performedOn, technician: technician.trim(), service: service.trim(), nextMaintenanceOn,
+    createdBy: String(user.fullName || user.username).slice(0, 150), createdAt: new Date().toISOString(),
+  };
+  const audit = {id: 'aud_' + randomBytes(16).toString('hex'), action: 'MANUTENÇÃO PREVENTIVA', entityType: 'Computador',
+    entityId: req.params.id, entityLabel: String(hardware.NAME || req.params.id).slice(0, 150),
+    details: `Preventiva em ${performedOn}; técnico: ${record.technician}; próxima: ${nextMaintenanceOn}.`,
+    user: record.createdBy, timestamp: record.createdAt};
+  if (pool && isDbConnected) {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(`INSERT INTO computer_maintenances
+        (id, source_key, computer_id, performed_on, technician, service, next_maintenance_on, created_by, created_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+      [record.id, sourceKey, record.computerId, record.performedOn, record.technician, record.service,
+        record.nextMaintenanceOn, record.createdBy, record.createdAt]);
+      await insertAudit(client, audit);
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally { client.release(); }
+  } else {
+    memoryStore.computerMaintenances.push({...record, sourceKey});
+    memoryStore.auditLogs.unshift(audit);
+  }
+  res.status(201).set('Cache-Control', 'no-store').json(record);
 }));
 
 app.post('/api/settings/ocs/test', requireAdmin, route(async (req, res) => {

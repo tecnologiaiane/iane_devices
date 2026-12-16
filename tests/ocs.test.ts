@@ -45,8 +45,8 @@ test('OCS details reuse credentials, select the requested computer and filter re
   });
   await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
   Object.assign(process.env, {
-    NODE_ENV: 'test', SKIP_VITE: 'true', ALLOW_MEMORY_FALLBACK: 'true',
-    DATABASE_URL: '', PORT: '0', BACKUP_DIR: folder,
+    NODE_ENV: 'test', SKIP_VITE: 'true', ALLOW_MEMORY_FALLBACK: process.env.OCS_TEST_DATABASE_URL ? 'false' : 'true',
+    DATABASE_URL: process.env.OCS_TEST_DATABASE_URL || '', PORT: '0', BACKUP_DIR: folder,
     JWT_SECRET: 'ocs-integration-test-secret-at-least-32-bytes',
     INITIAL_ADMIN_USER: 'admin', INITIAL_ADMIN_PASSWORD: 'test-password',
   });
@@ -61,6 +61,15 @@ test('OCS details reuse credentials, select the requested computer and filter re
     });
   }
   try {
+    if (process.env.OCS_TEST_DATABASE_URL) {
+      let ready = false;
+      for (let attempt = 0; attempt < 50; attempt++) {
+        ready = (await (await call('/api/health', 'GET', undefined, false)).json()).database === 'connected';
+        if (ready) break;
+        await new Promise(resolve => setTimeout(resolve, 200));
+      }
+      assert.ok(ready, 'PostgreSQL migration must finish before testing persistence');
+    }
     const login = await call('/api/auth/login', 'POST', {username: 'admin', password: 'test-password'});
     token = (await login.json()).token;
     assert.equal((await call('/api/settings/ocs', 'PUT', {
@@ -119,6 +128,68 @@ test('OCS details reuse credentials, select the requested computer and filter re
       assert.equal(detail.sections.networks.length, fixture.networks?.length ?? 0, 'All interfaces remain in network details');
     }
     networkFixture = undefined;
+    const maintenanceUrl = '/api/computers/1/maintenances';
+    const maintenance = {performedOn: '2026-06-16', technician: ' Técnico de teste ',
+      service: ' Limpeza interna e verificação de disco ', nextMaintenanceOn: '2026-12-16'};
+    assert.equal((await call(maintenanceUrl, 'GET', undefined, false)).status, 401);
+    assert.equal((await call(maintenanceUrl, 'POST', maintenance, false)).status, 401);
+    assert.equal((await call('/api/computers/invalid/maintenances')).status, 400);
+    assert.deepEqual(await (await call(maintenanceUrl)).json(), []);
+    for (const invalid of [
+      {...maintenance, performedOn: '2026-02-30'}, {...maintenance, performedOn: 'not-a-date'},
+      {...maintenance, nextMaintenanceOn: '2025-12-01'}, {...maintenance, nextMaintenanceOn: ''},
+      {...maintenance, technician: ' '}, {...maintenance, technician: 'x'.repeat(151)},
+      {...maintenance, service: ' '}, {...maintenance, service: 'x'.repeat(5001)},
+    ]) assert.equal((await call(maintenanceUrl, 'POST', invalid)).status, 400);
+    const created = await call(maintenanceUrl, 'POST', {...maintenance, createdBy: 'forged-user', computerId: '2'});
+    assert.equal(created.status, 201);
+    const createdMaintenance = await created.json();
+    assert.equal(createdMaintenance.computerId, '1');
+    assert.equal(createdMaintenance.technician, 'Técnico de teste');
+    assert.equal(createdMaintenance.service, 'Limpeza interna e verificação de disco');
+    assert.notEqual(createdMaintenance.createdBy, 'forged-user');
+    const history = await call(maintenanceUrl);
+    assert.equal(history.headers.get('cache-control'), 'no-store');
+    assert.equal((await history.json())[0].id, createdMaintenance.id);
+    assert.deepEqual(await (await call('/api/computers/2/maintenances')).json(), []);
+    assert.equal((await call(maintenanceUrl, 'POST', {...maintenance, performedOn: '2026-01-01'})).status, 201);
+    assert.equal((await (await call(maintenanceUrl)).json())[0].performedOn, maintenance.performedOn);
+    // Consultar o histórico não depende da disponibilidade do OCS.
+    mode = 'unauthorized';
+    assert.equal((await (await call(maintenanceUrl)).json()).length, 2);
+    assert.equal((await call(maintenanceUrl, 'POST', maintenance)).status, 502);
+    assert.equal((await (await call(maintenanceUrl)).json()).length, 2);
+    mode = 'missing';
+    assert.equal((await call(maintenanceUrl, 'POST', maintenance)).status, 404);
+    mode = 'wrong-id';
+    assert.equal((await call(maintenanceUrl, 'POST', maintenance)).status, 502);
+    mode = 'normal';
+    // Um servidor OCS diferente não deve herdar o histórico de um ID igual.
+    const ocsBase = 'http://127.0.0.1:' + (upstream.address() as AddressInfo).port;
+    await call('/api/settings/ocs', 'PUT', {url: ocsBase + '/another-api', username: 'ocs-user', password: 'ocs-password'});
+    assert.deepEqual(await (await call(maintenanceUrl)).json(), []);
+    await call('/api/settings/ocs', 'PUT', {url: ocsBase + '/ocsapi/v1/', username: 'ocs-user', password: 'ocs-password'});
+    assert.equal((await (await call(maintenanceUrl)).json()).length, 2);
+    const adminToken = token;
+    for (const [name, permissions, readStatus] of [
+      ['reader', ['dispositivos'], 200], ['other-module', ['dashboard'], 403],
+    ] as const) {
+      const username = 'maintenance-' + name + '-' + Date.now();
+      assert.equal((await call('/api/users', 'POST', {username, fullName: name, password: 'Maintenance@2026', role: 'operador', permissions})).status, 201);
+      token = (await (await call('/api/auth/login', 'POST', {username, password: 'Maintenance@2026'})).json()).token;
+      assert.equal((await call(maintenanceUrl)).status, readStatus);
+      assert.equal((await call(maintenanceUrl, 'POST', maintenance)).status, 403);
+      token = adminToken;
+    }
+    const audits = await (await call('/api/audit-logs')).json();
+    assert.ok(audits.data.some((audit: any) => audit.action === 'MANUTENÇÃO PREVENTIVA' && audit.entityId === '1'));
+    if (process.env.OCS_TEST_DATABASE_URL) {
+      const backup = await call('/api/backup', 'POST', {});
+      assert.equal(backup.status, 201);
+      const {data: backupInfo} = await backup.json();
+      const snapshot = await (await call('/api/backup/' + backupInfo.fileName)).json();
+      assert.ok(snapshot.tables.computer_maintenances.some((record: any) => record.id === createdMaintenance.id));
+    }
     mode = 'dictionary';
     assert.equal((await (await call('/api/ocs/computers/1')).json()).sections.softwares[0].NAME, 'Resolved from dictionary');
     mode = 'section-needed';
