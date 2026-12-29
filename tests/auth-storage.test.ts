@@ -1,5 +1,6 @@
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import type { AddressInfo } from 'node:net';
 
 // Ambiente isolado: sem PostgreSQL, sem Vite.
 process.env.NODE_ENV = 'test';
@@ -196,4 +197,72 @@ test('auth-storage: nenhum dado pessoal permanece no localStorage após logout',
     remainingIaneKeys === 0 || (remainingIaneKeys === 1 && getStorageItem('iane_sidebar_collapsed_v1') === true),
     `nenhuma chave pessoal deve restar após logout (restaram ${remainingIaneKeys})`
   );
+});
+
+test('reenvia gravação autorizada sem consultar as bases compartilhadas', async (t) => {
+  storageMap.clear();
+  const { apiClient } = await import('../src/services/apiClient');
+  const { dataService } = await import('../src/services/dataStorage');
+  await dataService.syncWithServer();
+
+  const baseUrl = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
+  async function login(username: string, password: string) {
+    const response = await fetch(baseUrl + '/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password }),
+    });
+    assert.equal(response.status, 200);
+    return response.json();
+  }
+
+  const admin = await login(process.env.INITIAL_ADMIN_USER!, process.env.INITIAL_ADMIN_PASSWORD!);
+  const adminHeaders = { Authorization: 'Bearer ' + admin.token, 'Content-Type': 'application/json' };
+  const username = 'editor_fila_teste';
+  const password = 'FilaEditorTeste@2026';
+  const created = await fetch(baseUrl + '/api/users', {
+    method: 'POST',
+    headers: adminHeaders,
+    body: JSON.stringify({
+      username, password, fullName: 'Editor da fila', role: 'gestor',
+      permissions: ['solicitacoes', 'dispositivos_edit'],
+    }),
+  });
+  assert.equal(created.status, 201);
+  const { data: account } = await created.json();
+  const deviceId = 'dev-fila-sem-leitura';
+  t.after(async () => {
+    await fetch(baseUrl + '/api/devices/' + deviceId, { method: 'DELETE', headers: adminHeaders });
+    await fetch(baseUrl + '/api/users/' + account.id, { method: 'DELETE', headers: adminHeaders });
+    storageMap.clear();
+  });
+
+  const { user, token } = await login(username, password);
+  setStorageItem('iane_auth_current_user_v2', user);
+  setStorageItem('iane_auth_token_v2', token);
+  setStorageItem('iane_outbox_v1', [{
+    id: 'op-fila-sem-leitura', method: 'POST', path: '/api/devices', attempts: 0,
+    body: { id: deviceId, assetTag: 'FILA-TESTE', brand: 'Teste', model: 'Teste', status: 'Disponível' },
+  }]);
+
+  const originalBaseUrl = apiClient.instance.defaults.baseURL;
+  apiClient.instance.defaults.baseURL = baseUrl;
+  const requests: string[] = [];
+  const interceptor = apiClient.instance.interceptors.request.use((config) => {
+    requests.push(`${config.method} ${config.url}`);
+    return config;
+  });
+  t.after(() => {
+    apiClient.instance.interceptors.request.eject(interceptor);
+    apiClient.instance.defaults.baseURL = originalBaseUrl;
+  });
+
+  await dataService.syncWithServer();
+  assert.deepEqual(requests, ['post /api/devices']);
+  assert.equal(dataService.getPendingSyncCount(), 0);
+  assert.deepEqual(dataService.getRejectedWrites(), []);
+  const devices = await fetch(baseUrl + '/api/devices', { headers: adminHeaders });
+  assert.equal(devices.status, 200);
+  const { data } = await devices.json();
+  assert.ok(data.some((device: { id: string }) => device.id === deviceId));
 });

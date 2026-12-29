@@ -777,13 +777,15 @@ class DataStorageService {
   private async doSync(): Promise<boolean> {
     try {
       if (this.pushing) return false;
-      // As rotas de dados exigem autenticação: sem token, não consulta o servidor
-      // (o App dispara um novo sync logo após o login).
-      if (!authService.getToken() || !canReadSharedData(authService.getCurrentUser())) return false;
+      // O servidor autoriza cada gravação da fila conforme a permissão da operação.
+      if (!authService.getToken()) return false;
 
       // 1) Gravações pendentes saem primeiro; enquanto houver pendência, o cache local NÃO é sobrescrito
       await this.flushOutbox();
       if (this.getOutbox().length > 0) return false;
+
+      // A permissão de leitura só é necessária para sincronizar o cache compartilhado.
+      if (!canReadSharedData(authService.getCurrentUser())) return false;
 
       // 2) Dados antigos que só existiam neste navegador sobem uma única vez
       if (!(await this.migrateLocalDataOnce())) return false;
