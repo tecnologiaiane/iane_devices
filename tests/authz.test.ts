@@ -163,6 +163,7 @@ const ROTAS: AuthzCase[] = [
   ['POST /api/users - viewer', 'POST', '/api/users', { username: 'a', fullName: 'A', password: 'SenhaValida123!' }, (u) => u.viewerToken, 403],
   ['POST /api/users - operador', 'POST', '/api/users', { username: 'a', fullName: 'A', password: 'SenhaValida123!' }, (u) => u.operadorToken, 403],
   ['POST /api/users - gestor', 'POST', '/api/users', { username: 'a', fullName: 'A', password: 'SenhaValida123!' }, (u) => u.gestorToken, 403],
+  ['POST /api/users - gestor exige administrador', 'POST', '/api/users', { username: 'authz_gestor', fullName: 'Gestor', password: 'SenhaValida123!', role: 'gestor' }, (u) => u.manageUsersToken, 403],
   ['POST /api/users - admin', 'POST', '/api/users', { username: 'authz_novo', fullName: 'Novo', password: 'SenhaValida123!' }, (u) => u.adminToken, 201],
 
   ['PUT /api/users/:id - sem token', 'PUT', '/api/users/qualquer', { fullName: 'X' }, () => '', 401],

@@ -507,6 +507,35 @@ test('SEGURANÇA: role inválido é rejeitado ao criar usuário', async () => {
   assert.ok(res.body.message.includes('Role inválida'));
 });
 
+test('administrador pode cadastrar e editar Gestor de Telefonia e Visualizador', async () => {
+  const headers = bearer(await login(ADMIN.username, ADMIN.password));
+  for (const role of ['gestor', 'visualizador']) {
+    const created = await api('/api/users', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        username: `perfil.${role}`,
+        fullName: 'Perfil de Teste',
+        password: 'PerfilTeste@2026',
+        role,
+        permissions: ['dashboard'],
+      }),
+    });
+    assert.equal(created.response.status, 201, JSON.stringify(created.body));
+    assert.equal(created.body.data.role, role);
+
+    const updated = await api(`/api/users/${created.body.data.id}`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ role, email: `perfil.${role}@example.com` }),
+    });
+    assert.equal(updated.response.status, 200, JSON.stringify(updated.body));
+    assert.equal(updated.body.data.role, role);
+    assert.equal(updated.body.data.email, `perfil.${role}@example.com`);
+    assert.deepEqual(updated.body.data.permissions, ['dashboard']);
+  }
+});
+
 test('SEGURANÇA: permissão inválida é rejeitada ao criar usuário', async () => {
   const token = await login(ADMIN.username, ADMIN.password);
   const headers = bearer(token);
