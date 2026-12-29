@@ -6,12 +6,18 @@ import type { AddressInfo } from 'node:net';
 import pg from 'pg';
 
 const databaseUrl = process.env.REQUESTS_TEST_DATABASE_URL;
+const appDatabaseUrl = process.env.REQUESTS_TEST_APP_DATABASE_URL;
 
 test('solicitações com PostgreSQL preservam escopo, custódia e histórico durante a sincronização', {
   skip: !databaseUrl && 'Configure REQUESTS_TEST_DATABASE_URL com um PostgreSQL isolado.',
 }, async (t) => {
   const uri = new URL(databaseUrl!);
   assert.match(uri.pathname, /_test$/, 'Use um banco descartável com nome terminado em _test.');
+  if (appDatabaseUrl) {
+    const appUri = new URL(appDatabaseUrl);
+    assert.equal(appUri.host, uri.host, 'As duas conexões devem apontar para o mesmo servidor de testes.');
+    assert.equal(appUri.pathname, uri.pathname, 'As duas conexões devem usar o mesmo banco descartável.');
+  }
   const db = new pg.Pool({ connectionString: databaseUrl });
   const suffix = randomBytes(5).toString('hex');
   const username = 'requests_test_' + suffix;
@@ -101,7 +107,8 @@ test('solicitações com PostgreSQL preservam escopo, custódia e histórico dur
   const remoteUrl = 'http://127.0.0.1:' + (remote.address() as AddressInfo).port;
   Object.assign(process.env, {
     NODE_ENV: 'test', SKIP_VITE: 'true', ALLOW_MEMORY_FALLBACK: 'false',
-    JWT_SECRET: 'isolated-postgres-test-secret-32-chars', DATABASE_URL: databaseUrl, PORT: '0',
+    JWT_SECRET: 'isolated-postgres-test-secret-32-chars', DATABASE_URL: appDatabaseUrl || databaseUrl,
+    DATABASE_ADMIN_URL: databaseUrl, PORT: '0',
     LISTEN_HOST: '127.0.0.1', INITIAL_ADMIN_USER: 'requests_test_admin', INITIAL_ADMIN_PASSWORD: password,
     REQUESTS_INTEGRATION_ENABLED: 'true', REQUESTS_ALLOW_HTTP: 'true',
     REQUESTS_TICKET_URL: remoteUrl, REQUESTS_TICKET_PUBLIC_URL: 'https://portal.example', REQUESTS_TICKET_TOKEN: ticketToken,
@@ -126,9 +133,29 @@ test('solicitações com PostgreSQL preservam escopo, custódia e histórico dur
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
   assert.ok(ready, 'A migração do banco de teste deve terminar antes do login.');
+
+  if (appDatabaseUrl) {
+    const runtimeDb = new pg.Pool({ connectionString: appDatabaseUrl });
+    try {
+      const { rows: [permissions] } = await runtimeDb.query(`
+        SELECT current_user AS role,
+               has_table_privilege('public.movement_requests', 'SELECT') AS can_read,
+               has_table_privilege('public.movement_requests', 'INSERT') AS can_insert,
+               has_table_privilege('public.movement_requests', 'UPDATE') AS can_update,
+               has_table_privilege('public.movement_requests', 'DELETE') AS can_delete
+      `);
+      assert.deepEqual(permissions, {
+        role: 'iane_app', can_read: true, can_insert: true, can_update: true, can_delete: false,
+      });
+    } finally {
+      await runtimeDb.end();
+    }
+  }
+
   const admin = await api('/auth/login', 'POST', undefined, { username: 'requests_test_admin', password });
   assert.equal(admin.status, 200, JSON.stringify(admin.body));
   const adminToken = admin.body.token;
+  await api('/catalogs', 'GET', adminToken);
   const user = await api('/users', 'POST', adminToken, {
     username, password, email: 'Requests@example.com', fullName: 'Solicitante Teste',
     role: 'operador', permissions: ['solicitacoes', 'solicitacoes_criar'],
@@ -138,7 +165,9 @@ test('solicitações com PostgreSQL preservam escopo, custódia e histórico dur
   const { body: { token } } = await api('/auth/login', 'POST', undefined, { username, password });
   assert.ok(token);
 
-  await db.query("INSERT INTO collaborators (id, name) VALUES ($1, 'Responsável Teste'), ($2, 'Destino Teste')", [ownerId, destinationId]);
+  await db.query(`INSERT INTO collaborators (id, name, registration_id, department, role)
+    VALUES ($1, 'Responsável Teste', $1, 'TI', 'Colaborador'), ($2, 'Destino Teste', $2, 'TI', 'Colaborador')`,
+  [ownerId, destinationId]);
   await db.query(`INSERT INTO devices (id, tag, brand, model, imei_1, current_collaborator_id)
     VALUES ($1, $2, 'Marca', 'Modelo', $3, $4)`, [deviceId, 'TAG-' + suffix, 'IMEI-' + suffix, ownerId]);
   await db.query(`INSERT INTO movement_requests (id, request_type, created_by_id, requester_name)

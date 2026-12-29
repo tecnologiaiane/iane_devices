@@ -16,7 +16,7 @@ services:
       TZ: ${TZ:-America/Sao_Paulo}
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - ./init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro
+      - ./init-db.sql:/docker-entrypoint-initdb.d/01-init-db.sql:ro
       - ./docker-entrypoint-initdb.d/02-app-user.sh:/docker-entrypoint-initdb.d/02-app-user.sh:ro
     ports:
       # Por padrão, publicada apenas na interface local. Para acesso remoto,
