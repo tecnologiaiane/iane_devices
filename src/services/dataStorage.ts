@@ -25,6 +25,7 @@ import { todayISO, nowLocalDateTime } from '../utils/dates';
 import { DEPARTMENTS, SECTORS } from '../utils/collaborators';
 import { INITIAL_ACCESSORIES, INITIAL_DEVICE_STATUSES, INITIAL_LINE_STATUSES } from '../utils/assetCatalogs';
 import { canReadRequests, canViewAllRequests, canDecideLegacyRequests, isLegacyRequest } from '../config/requestAccess';
+import { canReadSharedData } from '../config/moduleAccess';
 import { encryptSensitiveFields, decryptSensitiveFields } from '../utils/encryptedFields';
 
 const STORAGE_KEYS = {
@@ -778,7 +779,7 @@ class DataStorageService {
       if (this.pushing) return false;
       // As rotas de dados exigem autenticação: sem token, não consulta o servidor
       // (o App dispara um novo sync logo após o login).
-      if (!authService.getToken()) return false;
+      if (!authService.getToken() || !canReadSharedData(authService.getCurrentUser())) return false;
 
       // 1) Gravações pendentes saem primeiro; enquanto houver pendência, o cache local NÃO é sobrescrito
       await this.flushOutbox();

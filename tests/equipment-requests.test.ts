@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { canCreateRequests, canReadRequests } from '../src/config/requestAccess';
+import { canAccessModule, canReadSharedData } from '../src/config/moduleAccess';
 import { parseTicketProgress, requestTicketProgress, ticketPortalLink, TicketSyncError } from '../src/lib/equipmentRequests';
 
 const wire = {
@@ -19,6 +20,20 @@ test('as permissões de consulta e abertura são independentes', () => {
   assert.equal(canCreateRequests(['solicitacoes_criar']), true);
   assert.equal(canReadRequests('operador', ['solicitacoes_criar']), false);
   assert.equal(canReadRequests('operador', ['solicitacoes']), true);
+});
+
+test('acesso exclusivo a Solicitações não autoriza o Dashboard nem a sincronização geral', () => {
+  for (const permission of ['solicitacoes', 'solicitacoes_criar']) {
+    const user = { role: 'visualizador', permissions: [permission] };
+    assert.equal(canAccessModule(user, 'solicitacoes'), true);
+    assert.equal(canAccessModule(user, 'dashboard'), false);
+    assert.equal(canReadSharedData(user), false);
+  }
+
+  const user = { role: 'visualizador', permissions: ['linhas'] };
+  assert.equal(canAccessModule(user, 'linhas'), true);
+  assert.equal(canAccessModule(user, 'dashboard'), false);
+  assert.equal(canReadSharedData(user), true);
 });
 
 test('normaliza os campos de checklist da API atual e valida a resposta', () => {
