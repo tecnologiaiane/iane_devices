@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
 
-test("modo integrado exige permissão explícita e bloqueia decisões locais mesmo do administrador", async () => {
+test("modo integrado exige permissão explícita e restringe decisões legadas a administradores", async () => {
   Object.assign(process.env, {
     NODE_ENV:"test", SKIP_VITE:"true", ALLOW_MEMORY_FALLBACK:"true",
     JWT_SECRET:"isolated-integration-test-secret-32-chars",
@@ -35,8 +35,9 @@ test("modo integrado exige permissão explícita e bloqueia decisões locais mes
     assert.equal((await call("/api/requests","GET",creator)).status,403);
     assert.equal((await call("/api/requests/sync","POST",creator,{})).status,403);
     assert.equal((await call("/api/requests","POST",creator,{type:"Devolução",data:{}})).status,503); // PostgreSQL obrigatório
-    assert.equal((await call("/api/requests/request-test/approve","POST",admin,{})).status,403);
-    assert.equal((await call("/api/requests/request-test/reject","POST",admin,{})).status,403);
+    assert.equal((await call("/api/requests/request-test/approve","POST",admin,{})).status,404);
+    assert.equal((await call("/api/requests/request-test/reject","POST",admin,{})).status,404);
+    assert.equal((await call("/api/requests/request-test/reject","POST",creator,{})).status,403);
   } finally {
     await new Promise<void>(resolve=>server.close(()=>resolve()));
   }

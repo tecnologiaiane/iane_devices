@@ -17,7 +17,7 @@ import jwt from 'jsonwebtoken';
 import { promises as fs } from 'fs';
 import { requestTicketProgress, ticketPortalLink, TicketSyncError, type TicketOpening } from './src/lib/equipmentRequests';
 import type { RequestIntegration, RequestRecord } from './src/types';
-import { canViewAllRequests, canCreateRequests, canReadRequests } from './src/config/requestAccess';
+import { canViewAllRequests, canCreateRequests, canReadRequests, canDecideLegacyRequests, isLegacyRequest } from './src/config/requestAccess';
 
 dotenv.config();
 
@@ -1021,6 +1021,13 @@ function requireRequestsAccess(req: Request, res: Response, next: NextFunction) 
 function requireRequestCreator(req: Request, res: Response, next: NextFunction) {
   if (!canCreateRequests((req as any).user.permissions)) {
     return res.status(403).json({ success: false, message: 'Usuário sem permissão para abrir solicitações.' });
+  }
+  next();
+}
+
+function requireLegacyRequestApprover(req: Request, res: Response, next: NextFunction) {
+  if (!canDecideLegacyRequests((req as any).user?.role)) {
+    return res.status(403).json({ success: false, message: 'Somente administradores podem decidir solicitações legadas.' });
   }
   next();
 }
@@ -3111,7 +3118,7 @@ const requestColumns = `id, request_type as type, created_by_id as "requesterId"
   decided_by_id as "decidedById", decided_by_name as "decidedByName", decided_at as "decidedAt",
   rejection_reason as "rejectionReason", movement_ids as "movementIds"`;
 
-type StoredRequestIntegration = RequestIntegration & TicketOpening & {
+type StoredRequestIntegration = RequestIntegration & Omit<TicketOpening, 'requesterEmail'> & {
   lastAttempt?: string;
   retryAt?: number;
 };
@@ -3126,6 +3133,11 @@ function auditRequest(q: Queryable, action: string, id: string, user: string, de
     id: randomBytes(16).toString('hex'),
     action, entityType: 'Solicitação', entityId: id, entityLabel: id, user, details,
   });
+}
+
+function validRequesterEmail(value: unknown): string | undefined {
+  const email = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  if (email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return email;
 }
 
 async function synchronizeIntegratedRequest(
@@ -3150,9 +3162,14 @@ async function synchronizeIntegratedRequest(
   let rejectionReason = row.rejectionReason;
   let auditDetails: string | undefined;
   try {
-    const progress = await requestTicketProgress(row.id, integration.ticketId ? undefined : {
-      requesterEmail: integration.requesterEmail, type: integration.type, description: integration.description,
-    });
+    let opening: TicketOpening | undefined;
+    if (!integration.ticketId) {
+      const requester = await db.query<{ email: string | null }>('SELECT email FROM system_users WHERE id = $1', [row.requesterId]);
+      const requesterEmail = validRequesterEmail(requester.rows[0]?.email);
+      if (!requesterEmail) throw new TicketSyncError('Cadastre um e-mail válido para o solicitante na Gestão de Equipamentos.');
+      opening = { requesterEmail, type: integration.type, description: integration.description };
+    }
+    const progress = await requestTicketProgress(row.id, opening);
     if (integration.ticketId && (progress.ticketId !== integration.ticketId || progress.publicId !== integration.publicId)) {
       throw new TicketSyncError('O chamado retornado é diferente do chamado vinculado.');
     }
@@ -3220,8 +3237,7 @@ async function createIntegratedRequest(req: Request, res: Response) {
     return res.json({ success: true, data: mapRequestRow(await synchronizeIntegratedRequest(db, row, requesterName)) });
   }
 
-  const email = str(user.email)?.toLowerCase() || '';
-  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+  if (!validRequesterEmail(user.email)) {
     throw new HttpError(400, 'Cadastre o e-mail do usuário correspondente ao sistema de chamados.');
   }
   const input = req.body?.data;
@@ -3272,7 +3288,7 @@ async function createIntegratedRequest(req: Request, res: Response) {
     const text = description.join('\n');
     if (text.length > 5000) throw new HttpError(400, 'Reduza o texto do motivo ou das observações.');
     data.integration = {
-      managed: true, type, requesterEmail: email, description: text,
+      managed: true, type, description: text,
       history: [{ status: 'Aguardando integração', updatedAt: new Date().toISOString() }],
     };
     const result = await client.query<MovementRequestRow>(
@@ -3352,9 +3368,211 @@ async function listRequests(req: Request, res: Response, refresh = false) {
 app.get('/api/requests', requireRequestsAccess, route(listRequests));
 app.post('/api/requests/sync', requireRequestsAccess, route((req, res) => listRequests(req, res, true)));
 app.post('/api/requests', requireRequestCreator, route(createIntegratedRequest));
-app.post(['/api/requests/:id/approve', '/api/requests/:id/reject'], (_req, res) => {
-  res.status(403).json({ success: false, message: 'As decisões são realizadas no sistema de chamados.' });
-});
+function requireLegacyPendingRequest(row: { type: string; status?: string; data?: { integration?: unknown } } | undefined) {
+  if (!row) throw new HttpError(404, 'Solicitação não encontrada.');
+  if (!isLegacyRequest(row)) throw new HttpError(403, 'As decisões são realizadas no sistema de chamados.');
+  if ((row.status || 'Pendente de aprovação') !== 'Pendente de aprovação') {
+    throw new HttpError(409, 'Esta solicitação já foi decidida e não pode ser alterada novamente.');
+  }
+}
+
+async function lockLegacyRequest(client: pg.PoolClient, id: string) {
+  const { rows: [row] } = await client.query<MovementRequestRow>(
+    `SELECT ${requestColumns} FROM movement_requests WHERE id = $1 FOR UPDATE`, [id],
+  );
+  requireLegacyPendingRequest(row);
+  return row;
+}
+
+app.post('/api/requests/:id/reject', requireLegacyRequestApprover, route(async (req, res) => {
+  const user = (req as any).user;
+  const requestId = String(req.params.id || '');
+  const reason = (str(req.body?.reason) || '').trim();
+
+  if (pool && isDbConnected) {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await lockLegacyRequest(client, requestId);
+      const updated = await client.query(
+        `UPDATE movement_requests
+         SET status = 'Recusada', decided_by_id = $2, decided_by_name = $3,
+             decided_at = CURRENT_TIMESTAMP, rejection_reason = NULLIF($4, '')
+         WHERE id = $1 AND status = 'Pendente de aprovação'
+         RETURNING ${requestColumns}`,
+        [requestId, String(user.id), str(user.fullName) || str(user.username), reason]
+      );
+      if (!updated.rows[0]) throw new HttpError(409, 'Esta solicitação já foi decidida e não pode ser alterada novamente.');
+      await client.query('COMMIT');
+      return res.json({ success: true, data: mapRequestRow(updated.rows[0]) });
+    } catch (error) {
+      try { await client.query('ROLLBACK'); } catch { /* já encerrada */ }
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  const requestIndex = memoryStore.requests.findIndex((item: any) => item.id === requestId);
+  if (requestIndex < 0) throw new HttpError(404, 'Solicitação não encontrada.');
+  const request = memoryStore.requests[requestIndex];
+  requireLegacyPendingRequest(request);
+  const decidedRequest = {
+    ...request,
+    status: 'Recusada',
+    decidedById: String(user.id),
+    decidedByName: str(user.fullName) || str(user.username),
+    decidedAt: new Date().toISOString(),
+    rejectionReason: reason || undefined,
+  };
+  memoryStore.requests[requestIndex] = decidedRequest;
+  return res.json({ success: true, data: decidedRequest });
+}));
+
+app.post('/api/requests/:id/approve', requireLegacyRequestApprover, route(async (req, res) => {
+  const user = (req as any).user;
+  const requestId = String(req.params.id || '');
+  const devices = Array.isArray(req.body?.devices) ? req.body.devices : [];
+  const lines = Array.isArray(req.body?.lines) ? req.body.lines : [];
+  const movements = Array.isArray(req.body?.movements) ? req.body.movements : [];
+  const auditLogs = Array.isArray(req.body?.auditLogs) ? req.body.auditLogs : [];
+  const expected = req.body?.expected || {};
+
+  if (pool && isDbConnected) {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const current = await lockLegacyRequest(client, requestId);
+      if (movements.length === 0) throw new HttpError(400, 'A aprovação precisa registrar ao menos uma movimentação.');
+      if (current.type !== req.body?.type) throw new HttpError(400, 'O fluxo enviado não corresponde ao tipo da solicitação.');
+
+      for (const expectedDevice of Array.isArray(expected.devices) ? expected.devices : []) {
+        const fresh = await client.query(
+          `SELECT status, current_collaborator_id as "currentCollaboratorId",
+                  current_line_id as "associatedLineId" FROM devices WHERE id = $1 FOR UPDATE`,
+          [expectedDevice.id]
+        );
+        const row = fresh.rows[0];
+        if (!row || row.status !== expectedDevice.status ||
+            String(row.currentCollaboratorId || '') !== String(expectedDevice.currentCollaboratorId || '') ||
+            String(row.associatedLineId || '') !== String(expectedDevice.associatedLineId || '')) {
+          throw new HttpError(409, 'Os dados do aparelho mudaram após a abertura do modal. Atualize a tela e tente novamente.');
+        }
+      }
+      for (const expectedLine of Array.isArray(expected.lines) ? expected.lines : []) {
+        const fresh = await client.query(
+          `SELECT status, current_collaborator_id as "currentCollaboratorId",
+                  current_device_id as "associatedDeviceId" FROM phone_lines WHERE id = $1 FOR UPDATE`,
+          [expectedLine.id]
+        );
+        const row = fresh.rows[0];
+        if (!row || row.status !== expectedLine.status ||
+            String(row.currentCollaboratorId || '') !== String(expectedLine.currentCollaboratorId || '') ||
+            String(row.associatedDeviceId || '') !== String(expectedLine.associatedDeviceId || '')) {
+          throw new HttpError(409, 'Os dados da linha mudaram após a abertura do modal. Atualize a tela e tente novamente.');
+        }
+      }
+
+      const movementIds = movements.map((movement: any) => String(movement.id));
+      const approvedAt = new Date().toISOString();
+      const approverName = str(user.fullName) || str(user.username);
+      const requestApproval = {
+        requestId,
+        requestType: current.type,
+        requesterName: current.requesterName,
+        requestedAt: current.createdAt instanceof Date
+          ? current.createdAt.toISOString()
+          : String(current.createdAt),
+        approverName,
+        approvedAt,
+        primaryMovementId: movementIds[0],
+      };
+      const approvedMovements = movements.map((movement: any) => ({ ...movement, requestApproval }));
+
+      for (const device of devices) await upsertDevice(client, device);
+      for (const line of lines) await upsertLine(client, line);
+      for (const movement of approvedMovements) await upsertMovement(client, movement);
+      for (const audit of auditLogs) await insertAudit(client, { ...audit, user: str(user.fullName) || str(user.username) });
+
+      const updated = await client.query(
+        `UPDATE movement_requests
+         SET status = 'Aprovada', decided_by_id = $2, decided_by_name = $3,
+             decided_at = $5::TIMESTAMP WITH TIME ZONE, movement_ids = $4::TEXT[]
+         WHERE id = $1 AND status = 'Pendente de aprovação'
+         RETURNING ${requestColumns}`,
+         [requestId, String(user.id), approverName, movementIds, approvedAt]
+      );
+      if (!updated.rows[0]) throw new HttpError(409, 'Esta solicitação já foi decidida e não pode ser aprovada novamente.');
+      await client.query('COMMIT');
+      return res.json({ success: true, data: {
+        request: mapRequestRow(updated.rows[0]), devices, lines, movements: approvedMovements,
+      } });
+    } catch (error) {
+      try { await client.query('ROLLBACK'); } catch { /* já encerrada */ }
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  const request = memoryStore.requests.find((item: any) => item.id === requestId);
+  if (!request) throw new HttpError(404, 'Solicitação não encontrada.');
+  requireLegacyPendingRequest(request);
+  if (movements.length === 0) throw new HttpError(400, 'A aprovação precisa registrar ao menos uma movimentação.');
+  if (request.type !== req.body?.type) throw new HttpError(400, 'O fluxo enviado não corresponde ao tipo da solicitação.');
+  for (const expectedDevice of Array.isArray(expected.devices) ? expected.devices : []) {
+    const row = memoryStore.devices.find((item: any) => item.id === expectedDevice.id);
+    if (!row || row.status !== expectedDevice.status ||
+        String(row.currentCollaboratorId || '') !== String(expectedDevice.currentCollaboratorId || '') ||
+        String(row.associatedLineId || '') !== String(expectedDevice.associatedLineId || '')) {
+      throw new HttpError(409, 'Os dados do aparelho mudaram após a abertura do modal. Atualize a tela e tente novamente.');
+    }
+  }
+  for (const expectedLine of Array.isArray(expected.lines) ? expected.lines : []) {
+    const row = memoryStore.lines.find((item: any) => item.id === expectedLine.id);
+    if (!row || row.status !== expectedLine.status ||
+        String(row.currentCollaboratorId || '') !== String(expectedLine.currentCollaboratorId || '') ||
+        String(row.associatedDeviceId || '') !== String(expectedLine.associatedDeviceId || '')) {
+      throw new HttpError(409, 'Os dados da linha mudaram após a abertura do modal. Atualize a tela e tente novamente.');
+    }
+  }
+  const replaceById = (target: any[], incoming: any[]) => {
+    for (const item of incoming) {
+      const index = target.findIndex((existing) => existing.id === item.id);
+      if (index < 0) target.unshift(item);
+      else target[index] = { ...target[index], ...item };
+    }
+  };
+  const approvedAt = new Date().toISOString();
+  const approverName = str(user.fullName) || str(user.username);
+  const movementIds = movements.map((movement: any) => String(movement.id));
+  const requestApproval = {
+    requestId,
+    requestType: request.type,
+    requesterName: request.requesterName,
+    requestedAt: request.createdAt,
+    approverName,
+    approvedAt,
+    primaryMovementId: movementIds[0],
+  };
+  const approvedMovements = movements.map((movement: any) => ({ ...movement, requestApproval }));
+
+  replaceById(memoryStore.devices, devices);
+  replaceById(memoryStore.lines, lines);
+  replaceById(memoryStore.movements, approvedMovements);
+  replaceById(memoryStore.auditLogs, auditLogs.map((audit: any) => ({ ...audit, user: str(user.fullName) || str(user.username) })));
+  const decidedRequest = {
+    ...request,
+    status: 'Aprovada',
+    decidedById: String(user.id),
+    decidedByName: approverName,
+    decidedAt: approvedAt,
+    movementIds,
+  };
+  const index = memoryStore.requests.findIndex((item: any) => item.id === requestId);
+  memoryStore.requests[index] = decidedRequest;
+  return res.json({ success: true, data: { request: decidedRequest, devices, lines, movements: approvedMovements } });
+}));
 
 // 7. Movimentações Patrimoniais
 app.get('/api/movements', requireReadAccess, route(async (_req, res) => {

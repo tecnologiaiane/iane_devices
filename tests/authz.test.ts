@@ -264,13 +264,13 @@ const ROTAS: AuthzCase[] = [
   ['POST /api/requests/:id/reject - viewer', 'POST', '/api/requests/x/reject', { reason: 'r' }, (u) => u.viewerToken, 403],
   ['POST /api/requests/:id/reject - operador', 'POST', '/api/requests/x/reject', { reason: 'r' }, (u) => u.operadorToken, 403],
   ['POST /api/requests/:id/reject - gestor', 'POST', '/api/requests/x/reject', { reason: 'r' }, (u) => u.gestorToken, 403],
-  ['POST /api/requests/:id/reject - admin', 'POST', '/api/requests/x/reject', { reason: 'r' }, (u) => u.adminToken, 403],
+  ['POST /api/requests/:id/reject - admin', 'POST', '/api/requests/x/reject', { reason: 'r' }, (u) => u.adminToken, 404],
 
   ['POST /api/requests/:id/approve - sem token', 'POST', '/api/requests/x/approve', { type: 'Entrega', movements: [] }, () => '', 401],
   ['POST /api/requests/:id/approve - viewer', 'POST', '/api/requests/x/approve', { type: 'Entrega', movements: [] }, (u) => u.viewerToken, 403],
   ['POST /api/requests/:id/approve - operador', 'POST', '/api/requests/x/approve', { type: 'Entrega', movements: [] }, (u) => u.operadorToken, 403],
   ['POST /api/requests/:id/approve - gestor', 'POST', '/api/requests/x/approve', { type: 'Entrega', movements: [] }, (u) => u.gestorToken, 403],
-  ['POST /api/requests/:id/approve - admin', 'POST', '/api/requests/x/approve', { type: 'Entrega', movements: [] }, (u) => u.adminToken, 403],
+  ['POST /api/requests/:id/approve - admin', 'POST', '/api/requests/x/approve', { type: 'Entrega', movements: [] }, (u) => u.adminToken, 404],
 
   // Movimentos
   ['GET /api/movements - sem token', 'GET', '/api/movements', null, () => '', 401],

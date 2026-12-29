@@ -546,7 +546,7 @@ interface RequestDetailsModalProps {
   isRefreshing?: boolean;
 }
 
-const RequestDetailsModal: React.FC<RequestDetailsModalProps> = ({
+export const RequestDetailsModal: React.FC<RequestDetailsModalProps> = ({
   request,
   onClose,
   onRefresh,

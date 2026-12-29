@@ -1,7 +1,7 @@
 import React, { useRef, useState, useEffect } from 'react'
 import { Modal } from '../Modal'
 import { fieldClass } from '../field'
-import { Device, PhoneLine, Collaborator, DeviceCondition, DocumentTerm, TermType, CatalogItem } from '../../types'
+import { Device, PhoneLine, Collaborator, DeviceCondition, DocumentTerm, RequestRecord, TermType, CatalogItem } from '../../types'
 import { dataService } from '../../services/dataStorage'
 import { apiClient } from '../../services/apiClient'
 import { todayISO } from '../../utils/dates'
@@ -40,6 +40,7 @@ interface MovementModalProps {
 	preselectedDeviceId?: string;
 	preselectedCollaboratorId?: string;
 	defaultFlow?: OfficialFlowType;
+	approvalRequest?: RequestRecord | null;
 }
 
 const FLOW_LABELS: Record<OfficialFlowType, string> = {
@@ -56,12 +57,14 @@ export const MovementModal: React.FC<MovementModalProps> = ({
 	preselectedDeviceId,
 	preselectedCollaboratorId,
 	defaultFlow = 'entrega',
+	approvalRequest,
 }) => {
 	const toast = useToast();
 	const [activeFlow, setActiveFlow] = useState<OfficialFlowType>(defaultFlow);
 	const [date, setDate] = useState<string>(todayISO());
 	const [showSummary, setShowSummary] = useState(false);
 	const [errorMessage, setErrorMessage] = useState('');
+	const [isApprovalSubmitting, setIsApprovalSubmitting] = useState(false);
 	const [isAttachingPdf, setIsAttachingPdf] = useState(false);
 
 	// Lists
@@ -164,7 +167,11 @@ export const MovementModal: React.FC<MovementModalProps> = ({
 		setErrorMessage('');
 		setShowSummary(false);
 		setActiveFlow(defaultFlow);
-		setDate(todayISO());
+		setDate(
+			approvalRequest?.type === 'Entrega' && approvalRequest.data?.deliveryDate
+				? String(approvalRequest.data.deliveryDate)
+				: todayISO()
+		);
 
 		const selectedDevice = preselectedDeviceId
 			? devList.find(d => d.id === preselectedDeviceId)
@@ -197,8 +204,42 @@ export const MovementModal: React.FC<MovementModalProps> = ({
 			setTransfCollabBId(preselectedCollaboratorId);
 		}
 
+		if (approvalRequest) {
+			const requestData = approvalRequest.data || {};
+			if (approvalRequest.type === 'Entrega') {
+				setEntregaLineId(requestData.isNewLine === 'Não' ? requestData.lineId || '' : '');
+			} else if (approvalRequest.type === 'Devolução') {
+				setDevolucaoCollabId(requestData.collaboratorId || '');
+				const requestedDeviceId = requestData.devices?.[0]?.id;
+				const requestedDevice = devList.find((device) => device.id === requestedDeviceId && device.status === dataService.getCatalogStatus('deviceStatuses', 'device-status-in-use', 'Em uso'));
+				setDevolucaoDeviceId(requestedDevice?.id || '');
+			} else if (approvalRequest.type === 'Transferência') {
+				setTransfCollabAId(requestData.originCollaboratorId || '');
+				setTransfDeviceId(requestData.deviceId || '');
+				setTransfCollabBId(requestData.destinationCollaboratorId || '');
+				setTransfCondition(requestData.condition || 'Excelente');
+				setTransfDestinoEstoque(requestData.destinationStatusAfterReturn || 'Disponível');
+				setTransfLineHandling(requestData.lineHandling || 'transferir_linha_junto');
+				setTransfAccessories(requestData.accessories || ['Carregador Original', 'Cabo USB-C / Lightning']);
+				setTransfReason(requestData.reason || 'Readequação de equipe e transferência patrimonial.');
+				setObservations(requestData.observations || '');
+			} else {
+				setTrocaCollabId(requestData.collaboratorId || '');
+				setTrocaOldDeviceId(requestData.oldDeviceId || '');
+				setTrocaOldCondition(requestData.oldCondition || 'Bom');
+				setTrocaOldDestinoEstoque(requestData.oldDestinationStatus || 'Aguardando avaliação');
+				setTrocaOldAccessories(requestData.oldAccessories || ['Carregador Original', 'Cabo USB-C / Lightning']);
+				setTrocaNewDeviceId(requestData.newDeviceId || '');
+				setTrocaNewCondition(requestData.newCondition || 'Novo');
+				setTrocaNewAccessories(requestData.newAccessories || ['Carregador Original', 'Cabo USB-C / Lightning', 'Capa Protetora Anti-Impacto']);
+				setTrocaLineOption(requestData.lineOption || 'manter_linha_atual_no_novo');
+				setTrocaCustomLineId(requestData.customLineId || '');
+				setTrocaReason(requestData.reason || 'Atualização de modelo e substituição periódica.');
+				setObservations(requestData.observations || '');
+			}
+		}
 		return () => { active = false; };
-	}, [isOpen, preselectedDeviceId, preselectedCollaboratorId, defaultFlow]);
+	}, [isOpen, preselectedDeviceId, preselectedCollaboratorId, defaultFlow, approvalRequest]);
 
 	// Helpers
 	const availableDeviceStatus = deviceStatusCatalog.find((item) => item.id === 'device-status-available')?.name || 'Disponível';
@@ -211,7 +252,9 @@ export const MovementModal: React.FC<MovementModalProps> = ({
 		if (current && !options.some((item) => item.name === current)) options.push({ id: `legacy-${current}`, name: current });
 		return options;
 	};
-	const returnFlowDevices = inUseDevices;
+	const returnFlowDevices = approvalRequest?.type === 'Devolução'
+		? inUseDevices.filter((device) => device.currentCollaboratorId === approvalRequest.data.collaboratorId)
+		: inUseDevices;
 
 	// Handle Devolução Device Change
 	const handleDevolucaoDeviceChange = (devId: string) => {
@@ -302,6 +345,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
 	// Final Commit
 	const handleConfirmOperation = async () => {
 		setErrorMessage('');
+		if (approvalRequest && isApprovalSubmitting) return;
 		let params: Record<string, any>;
 		if (activeFlow === 'entrega') {
 			params = {
@@ -363,7 +407,28 @@ export const MovementModal: React.FC<MovementModalProps> = ({
 
 		let completedMovementId: string | undefined;
 		let completedBatchId: string | undefined;
-		if (activeFlow === 'entrega') {
+		if (approvalRequest) {
+			if (approvalRequest.type === 'Entrega') {
+				const requestedCpf = String(approvalRequest.data?.cpf || '').replace(/\D/g, '');
+				const selectedCpf = String(collaborators.find((collaborator) => collaborator.id === entregaCollabId)?.cpf || '').replace(/\D/g, '');
+				if (!requestedCpf || requestedCpf !== selectedCpf) {
+					return setErrorMessage('Selecione o colaborador cadastrado com o mesmo CPF informado na solicitação.');
+				}
+			}
+			setIsApprovalSubmitting(true);
+			let result;
+			try {
+				result = await dataService.approveRequestWithMovement(approvalRequest.id, approvalRequest.type, params);
+			} finally {
+				setIsApprovalSubmitting(false);
+			}
+			if (!result.success) {
+				toast.error(result.message || 'Não foi possível salvar. Tente novamente.');
+				return;
+			}
+			completedMovementId = result.movements?.find((movement) => movement.type.includes('Entrega'))?.id || result.movements?.[0]?.id;
+			completedBatchId = result.movements?.[0]?.batchOperationId;
+		} else if (activeFlow === 'entrega') {
 			const result = dataService.executeDelivery({ ...(params as any), registeredBy: 'Gestor de Telefonia' });
 			if (!result.success) {
 				toast.error(result.message || 'Não foi possível salvar. Tente novamente.');
@@ -484,7 +549,11 @@ export const MovementModal: React.FC<MovementModalProps> = ({
 			}
 		}
 
-		toast.success(`Movimentação de ${FLOW_LABELS[activeFlow]} registrada com sucesso.`);
+		if (approvalRequest) {
+			toast.success(`Solicitação de ${approvalRequest.requesterName} aprovada com sucesso.`);
+		} else {
+			toast.success(`Movimentação de ${FLOW_LABELS[activeFlow]} registrada com sucesso.`);
+		}
 		onSuccess();
 		onClose();
 	};
@@ -533,6 +602,18 @@ export const MovementModal: React.FC<MovementModalProps> = ({
 			maxWidth="4xl"
 		>
 			<div className="space-y-4">
+				{approvalRequest && (
+					<div className="radius-lg border border-status-warning-border bg-status-warning-bg p-3 text-xs text-status-warning-fg">
+						<strong className="block text-text-primary">Aprovação da solicitação · {approvalRequest.requesterName}</strong>
+						{approvalRequest.type === 'Entrega' ? (
+							<span>Funcionário informado: {approvalRequest.data.employeeName} · CPF {approvalRequest.data.cpf} · Cargo {approvalRequest.data.position}. Associe um colaborador cadastrado para executar a entrega.</span>
+						) : approvalRequest.type === 'Devolução' ? (
+							<span>Colaborador: {approvalRequest.data.collaboratorName}. Selecione um aparelho vinculado, se houver; a ausência de linha não impede a devolução.</span>
+						) : (
+							<span>Confira os dados informados e complete os campos operacionais antes de confirmar.</span>
+						)}
+					</div>
+				)}
 				{errorMessage && (
 					<div className="p-3 radius-base border border-status-danger-border bg-status-danger-bg text-xs text-status-danger-fg flex items-start gap-2">
 						<AlertTriangle className="w-4 h-4 text-status-danger-fg shrink-0 mt-0.5" />
@@ -1152,9 +1233,9 @@ export const MovementModal: React.FC<MovementModalProps> = ({
 								<Button variant="ghost" size="sm" onClick={() => setShowSummary(false)}>
 									Voltar e Corrigir
 								</Button>
-								<Button type="button" size="sm" onClick={handleConfirmOperation} disabled={isAttachingPdf} className="flex items-center gap-1.5">
+								<Button type="button" size="sm" onClick={handleConfirmOperation} disabled={isApprovalSubmitting || isAttachingPdf} className="flex items-center gap-1.5">
 									<CheckCircle2 className="w-3.5 h-3.5" />
-									{isAttachingPdf ? 'Anexando PDF...' : 'Confirmar e Registrar Operação Oficial'}
+									{isAttachingPdf ? 'Anexando PDF...' : isApprovalSubmitting ? 'Aprovando...' : approvalRequest ? 'Aprovar e Registrar Operação' : 'Confirmar e Registrar Operação Oficial'}
 								</Button>
 							</div>
 						</div>

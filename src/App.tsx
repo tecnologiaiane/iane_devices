@@ -3,12 +3,12 @@ import { ComputersView } from './views/ComputersView';
 import React, { useState } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { Sidebar, NavTab } from './components/Sidebar';
-import { Device, PhoneLine, Collaborator, DocumentTerm, MovementType, User } from './types';
+import { Device, PhoneLine, Collaborator, DocumentTerm, MovementType, RequestRecord, User } from './types';
 import { dataService } from './services/dataStorage';
 import { authService } from './services/authService';
 import { apiClient } from './services/apiClient';
 import { LoginView } from './views/LoginView';
-import { canCreateRequests, canReadRequests } from './config/requestAccess';
+import { canCreateRequests, canReadRequests, canDecideLegacyRequests, isLegacyRequest } from './config/requestAccess';
 import { Menu } from 'lucide-react';
 
 // Views e modais são carregados sob demanda (React.lazy): o bundle inicial fica
@@ -295,6 +295,8 @@ export default function App() {
   const [movementPreselectCollaboratorId, setMovementPreselectCollaboratorId] = useState<string | undefined>();
   const [movementDefaultFlow, setMovementDefaultFlow] = useState<'entrega' | 'devolucao' | 'transferencia' | 'troca'>('entrega');
 
+  const [movementApprovalRequest, setMovementApprovalRequest] = useState<RequestRecord | null>(null);
+
   const [isDeviceModalOpen, setIsDeviceModalOpen] = useState(false);
   const [deviceToEdit, setDeviceToEdit] = useState<Device | null>(null);
 
@@ -318,9 +320,43 @@ export default function App() {
     flow: 'entrega' | 'devolucao' | 'transferencia' | 'troca' = 'entrega',
     collaboratorId?: string
   ) => {
+    setMovementApprovalRequest(null);
     setMovementPreselectDeviceId(deviceId);
     setMovementDefaultFlow(flow);
     setMovementPreselectCollaboratorId(collaboratorId);
+    setIsMovementModalOpen(true);
+  };
+
+  const handleApproveRequest = (request: RequestRecord) => {
+    if (!canDecideLegacyRequests(currentUser?.role) || !isLegacyRequest(request) || request.status !== 'Pendente de aprovação') return;
+    const flowByType = {
+      Entrega: 'entrega',
+      Devolução: 'devolucao',
+      Transferência: 'transferencia',
+      'Troca de Aparelho': 'troca',
+    } as const;
+    const data = request.data || {};
+    let deviceId: string | undefined;
+    let collaboratorId: string | undefined;
+    if (request.type === 'Devolução') {
+      deviceId = data.devices?.[0]?.id;
+      collaboratorId = data.collaboratorId;
+    } else if (request.type === 'Transferência') {
+      deviceId = data.deviceId;
+      collaboratorId = data.destinationCollaboratorId;
+    } else if (request.type === 'Troca de Aparelho') {
+      deviceId = data.oldDeviceId;
+      collaboratorId = data.collaboratorId;
+    } else {
+      const cpf = String(data.cpf || '').replace(/\D/g, '');
+      collaboratorId = dataService.getCollaborators().find((collaborator) =>
+        cpf && String(collaborator.cpf || '').replace(/\D/g, '') === cpf
+      )?.id;
+    }
+    setMovementApprovalRequest(request);
+    setMovementPreselectDeviceId(deviceId);
+    setMovementPreselectCollaboratorId(collaboratorId);
+    setMovementDefaultFlow(flowByType[request.type]);
     setIsMovementModalOpen(true);
   };
 
@@ -476,6 +512,7 @@ export default function App() {
             <MovementsView
               key={refreshKey}
               onOpenMovementModal={(flow) => handleOpenMovementModal(undefined, flow || 'entrega')}
+              onApproveRequest={handleApproveRequest}
               onViewTerm={handleViewTerm}
               currentUser={currentUser}
             />
@@ -515,11 +552,12 @@ export default function App() {
         {isMovementModalOpen && (
           <MovementModal
             isOpen={isMovementModalOpen}
-            onClose={() => setIsMovementModalOpen(false)}
+            onClose={() => { setIsMovementModalOpen(false); setMovementApprovalRequest(null); }}
             onSuccess={triggerRefresh}
             preselectedDeviceId={movementPreselectDeviceId}
             preselectedCollaboratorId={movementPreselectCollaboratorId}
             defaultFlow={movementDefaultFlow}
+            approvalRequest={movementApprovalRequest}
           />
         )}
 

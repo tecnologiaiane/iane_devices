@@ -20,9 +20,12 @@ test('solicitações com PostgreSQL preservam escopo, custódia e histórico dur
   const destinationId = 'req-dest-' + suffix;
   const deviceId = 'req-device-' + suffix;
   const legacyId = 'req-legacy-' + suffix;
+  const legacyReturnId = 'req-return-' + suffix;
+  const movementId = 'req-movement-' + suffix;
   const ticketToken = 'test-token-' + 'x'.repeat(32);
   const tickets = new Map<string, { ticketId: number; publicId: string; externalId: string; type: string }>();
   const posted: string[] = [];
+  const postedEmails: string[] = [];
   let mode: 'offline' | 'pending' | 'completed' | 'rejected' = 'offline';
   let requesterId: string | undefined;
   let readerId: string | undefined;
@@ -41,7 +44,12 @@ test('solicitações com PostgreSQL preservam escopo, custódia e histórico dur
       const input = JSON.parse(Buffer.concat(chunks).toString());
       externalId = input.externalId;
       posted.push(externalId);
-      if (input.requesterEmail !== 'requests@example.com' || !input.description.includes('Motivo:')) {
+      postedEmails.push(input.requesterEmail);
+      if (!tickets.has(externalId) && input.requesterEmail !== 'requests@example.com') {
+        res.writeHead(403).end();
+        return;
+      }
+      if (!input.description.includes('Motivo:')) {
         res.writeHead(400).end();
         return;
       }
@@ -83,6 +91,7 @@ test('solicitações com PostgreSQL preservam escopo, custódia e histórico dur
       await db.query('DELETE FROM system_users WHERE id = $1', [requesterId]);
     }
     if (readerId) await db.query('DELETE FROM system_users WHERE id = $1', [readerId]);
+    await db.query('DELETE FROM movements WHERE id = $1', [movementId]);
     await db.query('DELETE FROM devices WHERE id = $1', [deviceId]);
     await db.query('DELETE FROM collaborators WHERE id IN ($1, $2)', [ownerId, destinationId]);
     await db.end();
@@ -133,7 +142,8 @@ test('solicitações com PostgreSQL preservam escopo, custódia e histórico dur
   await db.query(`INSERT INTO devices (id, tag, brand, model, imei_1, current_collaborator_id)
     VALUES ($1, $2, 'Marca', 'Modelo', $3, $4)`, [deviceId, 'TAG-' + suffix, 'IMEI-' + suffix, ownerId]);
   await db.query(`INSERT INTO movement_requests (id, request_type, created_by_id, requester_name)
-    VALUES ($1, 'Entrega', $2, 'Solicitante Teste')`, [legacyId, requesterId]);
+    VALUES ($1, 'Entrega', $3, 'Solicitante Teste'), ($2, 'Devolução', $3, 'Solicitante Teste')`,
+  [legacyId, legacyReturnId, requesterId]);
 
   const data = { collaboratorId: ownerId, deviceId, reason: 'Motivo de teste', notes: 'Observações registradas' };
   const requestKey = randomBytes(16).toString('hex');
@@ -195,6 +205,7 @@ test('solicitações com PostgreSQL preservam escopo, custódia e histórico dur
   const own = await api('/requests', 'GET', token);
   assert.equal(own.body.data.find((row: { id: string }) => row.id === legacyId).type, 'Entrega');
   assert.equal((await api('/requests/' + id + '/approve', 'POST', adminToken, {})).status, 403);
+  assert.equal((await api('/requests/' + id + '/reject', 'POST', adminToken, {})).status, 403);
   const otherUser = await api('/users', 'POST', adminToken, {
     username: username + '_reader', password, email: 'reader@example.com', fullName: 'Leitor Teste',
     role: 'operador', permissions: ['solicitacoes'],
@@ -204,4 +215,59 @@ test('solicitações com PostgreSQL preservam escopo, custódia e histórico dur
   const { body: { token: otherToken } } = await api('/auth/login', 'POST', undefined, { username: username + '_reader', password });
   assert.ok(otherToken);
   assert.deepEqual((await api('/requests/sync', 'POST', otherToken, { requestId: id })).body.data, []);
+
+  await t.test('admin resolve pendências legadas com decisão única e registra a movimentação', async () => {
+    assert.equal((await api('/requests/' + legacyId + '/reject', 'POST', token, { reason: 'Sem autorização' })).status, 403);
+    const refused = await api('/requests/' + legacyId + '/reject', 'POST', adminToken, { reason: 'Pendência encerrada' });
+    assert.equal(refused.status, 200, JSON.stringify(refused.body));
+    assert.equal(refused.body.data.status, 'Recusada');
+    assert.equal(refused.body.data.rejectionReason, 'Pendência encerrada');
+    assert.equal((await api('/requests/' + legacyId + '/reject', 'POST', adminToken, {})).status, 409);
+
+    const payload = {
+      type: 'Devolução',
+      expected: { devices: [{ id: deviceId, status: 'Disponível', currentCollaboratorId: ownerId }] },
+      devices: [{ id: deviceId, assetTag: 'TAG-' + suffix, brand: 'Marca', model: 'Modelo', imei1: 'IMEI-' + suffix, status: 'Disponível' }],
+      movements: [{ id: movementId, deviceId, type: 'Devolução', date: '2026-12-22', registeredBy: 'TI', originCollaboratorId: ownerId }],
+    };
+    const url = '/requests/' + legacyReturnId + '/approve';
+    assert.equal((await api(url, 'POST', token, payload)).status, 403);
+    const result = await api(url, 'POST', adminToken, payload);
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    assert.equal(result.body.data.request.status, 'Aprovada');
+    assert.deepEqual(result.body.data.request.movementIds, [movementId]);
+    assert.equal(result.body.data.movements[0].requestApproval.requestId, legacyReturnId);
+    assert.equal((await db.query('SELECT current_collaborator_id FROM devices WHERE id = $1', [deviceId])).rows[0].current_collaborator_id, null);
+    assert.equal((await api(url, 'POST', adminToken, payload)).status, 409);
+    assert.equal((await db.query('SELECT id FROM movements WHERE device_id = $1', [deviceId])).rowCount, 1);
+    await db.query('UPDATE devices SET current_collaborator_id = $2 WHERE id = $1', [deviceId, ownerId]);
+  });
+
+  await t.test('após correção cadastral, a atualização feita por outro usuário reenvia o mesmo externalId com o e-mail do solicitante', async () => {
+    const wrongEmail = 'typo@example.com';
+    await db.query('UPDATE system_users SET email = $2 WHERE id = $1', [requesterId, wrongEmail]);
+    const key = randomBytes(16).toString('hex');
+    const initial = await post('Devolução', data, key);
+    assert.equal(initial.status, 201, JSON.stringify(initial.body));
+    const retryId = initial.body.data.id;
+    assert.equal(initial.body.data.status, 'Aguardando integração');
+    assert.match(initial.body.data.data.integration.syncError, /solicitante precisa estar ativo/);
+    assert.equal(tickets.has(retryId), false);
+
+    const corrected = await api('/users/' + requesterId, 'PUT', adminToken, { email: 'requests@example.com' });
+    assert.equal(corrected.status, 200, JSON.stringify(corrected.body));
+    // Registros gravados antes da correção do cliente podem conter um e-mail antigo na integração.
+    await db.query(`UPDATE movement_requests
+      SET data = jsonb_set(data #- '{integration,lastAttempt}', '{integration,requesterEmail}', to_jsonb($2::text))
+      WHERE id = $1`, [retryId, wrongEmail]);
+    const synced = await api('/requests/sync', 'POST', adminToken, { requestId: retryId });
+    assert.equal(synced.status, 200, JSON.stringify(synced.body));
+    const row = synced.body.data.find((request: { id: string }) => request.id === retryId);
+    assert.equal(row.status, 'Pendente de aprovação');
+    assert.equal(row.data.integration.syncError, null);
+    assert.deepEqual(posted.slice(-2), [retryId, retryId]);
+    assert.deepEqual(postedEmails.slice(-2), [wrongEmail, 'requests@example.com']);
+    assert.equal(row.data.integration.ticketId, tickets.get(retryId)?.ticketId);
+    assert.equal((await db.query('SELECT id FROM movement_requests WHERE id = $1', [retryId])).rowCount, 1);
+  });
 });

@@ -12,6 +12,7 @@ import {
   ChevronRight,
   FileText,
   Eye,
+  CheckCircle2,
   Calendar,
   X,
   ShieldCheck,
@@ -21,12 +22,13 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import { OfficialFlowType } from '../components/modals/MovementModal';
-import { canReadRequests } from '../config/requestAccess';
+import { canReadRequests, canDecideLegacyRequests, isLegacyRequest } from '../config/requestAccess';
 import { Modal } from '../components/Modal';
 import { Button } from '../components/button';
 import { Badge } from '../components/badge';
 import { DataTable, type DataTableColumn } from '../components/DataTable';
 import { FilterDropdown, FilterField, FilterTrigger } from '../components/FilterDropdown';
+import { RequestDetailsModal } from './RequestsView';
 import { useToast } from '../components/ToastProvider';
 
 const MOVEMENT_FLOWS: { flow: OfficialFlowType; label: string }[] = [
@@ -40,12 +42,14 @@ interface MovementsViewProps {
   onOpenMovementModal: (flow?: OfficialFlowType) => void;
   onViewTerm: (term: DocumentTerm) => void;
   currentUser: UserRecord;
+  onApproveRequest: (request: RequestRecord) => void;
 }
 
 export const MovementsView: React.FC<MovementsViewProps> = ({
   onOpenMovementModal,
   onViewTerm,
   currentUser,
+  onApproveRequest,
 }) => {
   const toast = useToast();
   const [movements, setMovements] = useState<Movement[]>(dataService.getMovements());
@@ -70,9 +74,18 @@ export const MovementsView: React.FC<MovementsViewProps> = ({
   const [detailMovement, setDetailMovement] = useState<Movement | null>(null);
   const [isMovementMenuOpen, setIsMovementMenuOpen] = useState(false);
   const [allRequests, setAllRequests] = useState<RequestRecord[]>([]);
+  const [requestToView, setRequestToView] = useState<RequestRecord | null>(null);
+  const [requestToReject, setRequestToReject] = useState<RequestRecord | null>(null);
+  const [rejectionReason, setRejectionReason] = useState('');
+  const [isRejecting, setIsRejecting] = useState(false);
+  const canApprove = canDecideLegacyRequests(currentUser.role);
+
+  const pendingRequests = allRequests.filter((request) => isLegacyRequest(request) && request.status === 'Pendente de aprovação');
   useEffect(() => {
     if (!canReadRequests(currentUser.role, currentUser.permissions)) return;
-    void dataService.fetchRequests().then(setAllRequests);
+    let active = true;
+    void dataService.fetchRequests().then((requests) => { if (active) setAllRequests(requests); });
+    return () => { active = false; };
   }, [currentUser]);
 
   useEffect(() => {
@@ -102,6 +115,29 @@ export const MovementsView: React.FC<MovementsViewProps> = ({
       document.removeEventListener('keydown', handleKeyDown);
     };
   }, [isFilterMenuOpen]);
+
+  const confirmRejection = async () => {
+    if (!requestToReject || isRejecting) return;
+    setIsRejecting(true);
+    const result = await dataService.rejectRequest(requestToReject.id, rejectionReason);
+    setIsRejecting(false);
+    if (!result.success) {
+      toast.error(result.message || 'Não foi possível salvar. Tente novamente.');
+      return;
+    }
+    toast.success(`Solicitação de ${requestToReject.requesterName} recusada.`);
+    const decided = result.request;
+    if (decided) setAllRequests((requests) => requests.map((request) => request.id === decided.id ? decided : request));
+    setRequestToReject(null);
+    setRejectionReason('');
+  };
+
+  const requestCollaborator = (request: RequestRecord) => {
+    const data = request.data || {};
+    if (request.type === 'Entrega') return data.employeeName || '—';
+    if (request.type === 'Transferência') return `${data.originCollaboratorName || 'Origem'} → ${data.destinationCollaboratorName || 'Destino'}`;
+    return data.collaboratorName || '—';
+  };
 
   const approvalByMovementId = new Map<string, NonNullable<Movement['requestApproval']>>();
   for (const request of allRequests) {
@@ -163,6 +199,61 @@ export const MovementsView: React.FC<MovementsViewProps> = ({
       });
     }
   };
+
+  /** Colunas da tabela de solicitações pendentes (primeira tabela, dentro de card com borda). */
+  const pendingColumns: DataTableColumn<RequestRecord>[] = [
+    {
+      key: 'date',
+      header: 'Data da solicitação',
+      render: (req) => formatDateTime(req.createdAt),
+    },
+    {
+      key: 'type',
+      header: 'Tipo',
+      render: (req) => req.type,
+    },
+    {
+      key: 'requester',
+      header: 'Solicitante',
+      render: (req) => req.requesterName,
+    },
+    {
+      key: 'collaborator',
+      header: 'Colaborador/funcionário',
+      render: (req) => requestCollaborator(req),
+    },
+    {
+      key: 'actions',
+      header: 'Ação',
+      headerClassName: 'text-right',
+      cellClassName: 'text-right whitespace-nowrap',
+      render: (req) => (
+        <div className="inline-flex gap-1" onClick={(e) => e.stopPropagation()}>
+          <button
+            title="Visualizar"
+            onClick={() => setRequestToView(req)}
+            className="inline-flex items-center gap-1 px-2 py-1 radius-base text-text-muted hover:bg-surface-subtle hover:text-text-primary transition-colors"
+          >
+            <Eye className="h-3.5 w-3.5" />
+          </button>
+          <button
+            title="Aprovar"
+            onClick={() => onApproveRequest(req)}
+            className="ml-1 inline-flex items-center gap-1 px-2 py-1 radius-base text-status-success-fg hover:bg-status-success-bg transition-colors"
+          >
+            <CheckCircle2 className="h-3.5 w-3.5" />Aprovar
+          </button>
+          <button
+            title="Recusar"
+            onClick={() => { setRejectionReason(''); setRequestToReject(req); }}
+            className="ml-1 inline-flex items-center gap-1 px-2 py-1 radius-base text-status-danger-fg hover:bg-status-danger-bg transition-colors"
+          >
+            Recusar
+          </button>
+        </div>
+      ),
+    },
+  ];
 
   /** Colunas da tabela principal de movimentações (segunda tabela). */
   const movementsColumns: DataTableColumn<Movement>[] = [
@@ -276,6 +367,28 @@ export const MovementsView: React.FC<MovementsViewProps> = ({
 
   return (
     <div className="space-y-5">
+      {canApprove && (
+        <section className="radius-lg border border-border-subtle bg-surface-card shadow-sm overflow-hidden">
+          <div className="flex items-center justify-between gap-3 border-b border-border-subtle px-4 py-3">
+            <div className="flex items-center gap-2">
+              <h2 className="text-sm font-semibold text-text-primary">Solicitações legadas pendentes</h2>
+              <Badge variant="warning" size="sm" showDot className="text-[11px]">
+                {pendingRequests.length}
+              </Badge>
+            </div>
+          </div>
+          {pendingRequests.length > 0 ? (
+            <DataTable
+              caption="Solicitações legadas pendentes de aprovação"
+              columns={pendingColumns}
+              rows={pendingRequests}
+              rowKey={(req) => req.id}
+              bordered={false}
+            />
+          ) : <p className="px-4 py-5 text-center text-[11px] text-text-muted">Não há solicitações legadas pendentes.</p>}
+        </section>
+      )}
+
       {/* Search and Filters */}
       <div className="radius-lg border border-border-subtle bg-surface-card shadow-sm p-4 space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -579,6 +692,25 @@ export const MovementsView: React.FC<MovementsViewProps> = ({
         </div>
       )}
 
+      {requestToView && <RequestDetailsModal request={requestToView} onClose={() => setRequestToView(null)} />}
+      {requestToReject && (
+        <Modal isOpen onClose={() => { if (!isRejecting) setRequestToReject(null); }} title="Recusar solicitação" subtitle={`${requestToReject.type} · ${requestToReject.requesterName}`} maxWidth="md">
+          <div className="space-y-4">
+            <label className="block text-[11px] font-medium text-text-muted">
+              Motivo da recusa (opcional)
+              <textarea value={rejectionReason} onChange={(event) => setRejectionReason(event.target.value)} rows={3} className="mt-1 w-full field px-3 py-2" />
+            </label>
+            <div className="flex justify-end gap-2">
+              <Button variant="ghost" size="sm" onClick={() => setRequestToReject(null)} disabled={isRejecting}>
+                Cancelar
+              </Button>
+              <Button variant="destructive" size="sm" onClick={() => void confirmRejection()} disabled={isRejecting}>
+                {isRejecting ? 'Recusando...' : 'Confirmar recusa'}
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 };
