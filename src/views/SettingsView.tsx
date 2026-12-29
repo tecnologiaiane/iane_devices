@@ -139,7 +139,8 @@ const AVAILABLE_PERMISSIONS = [
 	{ id: 'colaboradores', label: 'Colaboradores (Visualização)', description: 'Consultar colaboradores e departamentos' },
 	{ id: 'colaboradores_edit', label: 'Colaboradores (Cadastro/Edição)', description: 'Cadastrar novos colaboradores e matrículas' },
 	{ id: 'movimentacoes', label: 'Movimentações Patrimoniais', description: 'Executar fluxos de entrega, devolução, transferência e troca' },
-	{ id: 'solicitacoes', label: 'Solicitações', description: 'Registrar e consultar solicitações de movimentação' },
+	{ id: 'solicitacoes', label: 'Solicitações (Consulta)', description: 'Acompanhar solicitações de movimentação' },
+	{ id: 'solicitacoes_criar', label: 'Solicitações (Abertura)', description: 'Abrir devolução, substituição e transferência no sistema de chamados' },
 	{ id: 'termos', label: 'Termos e Documentos', description: 'Emitir, imprimir e assinar termos de custódia' },
 	{ id: 'relatorios', label: 'Relatórios & Exportações', description: 'Acessar relatórios analíticos e exportar dados' },
 	{ id: 'configuracoes', label: 'Configurações & Backup', description: 'Acessar tela de configurações e cópias de segurança' },
@@ -585,7 +586,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 	};
 
 	const handleSelectAllPerms = () => {
-		setFormPermissions(AVAILABLE_PERMISSIONS.map((p) => p.id));
+		setFormPermissions((previous) => AVAILABLE_PERMISSIONS
+			.map((permission) => permission.id)
+			.filter((id) => id !== 'solicitacoes_criar' || previous.includes(id)));
 	};
 
 	const handleClearAllPerms = () => {
@@ -1257,14 +1260,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 								<div className="pt-3 border-t border-border-subtle">
 									<h4 className="text-[10px] font-semibold uppercase tracking-wider text-text-muted mb-2">Permissões</h4>
 									<div className="flex flex-wrap gap-1 mb-3">
-										{DEFAULT_ROLE_PERMS[formRole as keyof typeof DEFAULT_ROLE_PERMS]?.map((p) => (
+										{AVAILABLE_PERMISSIONS.filter(({ id }) => id.startsWith('solicitacoes') ||
+											DEFAULT_ROLE_PERMS[formRole as keyof typeof DEFAULT_ROLE_PERMS]?.includes(id)).map(({ id: p, label }) => (
 											<button
 												key={p}
 												type="button"
+												aria-pressed={formPermissions.includes(p)}
 												onClick={() => handleTogglePermission(p)}
 												className={`px-2.5 py-1 radius-full text-[10px] transition-colors ${formPermissions.includes(p) ? 'bg-brand-blue-action/10 text-brand-blue-action border border-brand-blue-action/30' : 'bg-surface-subtle text-text-muted border border-border-subtle'}`}
 											>
-												{p}
+												{label}
 											</button>
 										))}
 										<div className="mt-2 flex gap-2">

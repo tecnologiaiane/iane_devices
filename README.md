@@ -126,6 +126,8 @@ Cada aba possui URL própria (navegação direta e recarregamento funcionam no s
 - **Auditoria**: o autor do log vem sempre do token autenticado, nunca do corpo da requisição.
 - **Primeiro administrador**: se a tabela de usuários estiver vazia, o servidor cria o primeiro admin usando `INITIAL_ADMIN_USER` e `INITIAL_ADMIN_PASSWORD` do ambiente. Se não definidas, gera um usuário `admin` com senha aleatória, exibe uma única vez no log e obriga a troca no primeiro login (`must_change_password`). Nenhuma senha está fixa no código.
 
+[Configuração e homologação da integração com Chamados](docs/integracao-solicitacoes.md)
+
 ### Docker
 
 ```bash

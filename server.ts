@@ -15,7 +15,9 @@ import dotenv from 'dotenv';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { promises as fs } from 'fs';
-import { canAccessRequests, canApproveRequests, canViewAllRequests } from './src/config/requestAccess';
+import { requestTicketProgress, ticketPortalLink, TicketSyncError, type TicketOpening } from './src/lib/equipmentRequests';
+import type { RequestIntegration, RequestRecord } from './src/types';
+import { canViewAllRequests, canCreateRequests, canReadRequests } from './src/config/requestAccess';
 
 dotenv.config();
 
@@ -1006,24 +1008,19 @@ const READ_PERMISSIONS = [
 ];
 const requireReadAccess = requireAnyPermission(READ_PERMISSIONS);
 
+const integratedRequests = process.env.REQUESTS_INTEGRATION_ENABLED === 'true';
+
 function requireRequestsAccess(req: Request, res: Response, next: NextFunction) {
   const user = (req as any).user;
-  if (!user) {
-    return res.status(401).json({ success: false, message: 'Não autorizado. Faça login para continuar.' });
-  }
-  if (!canAccessRequests(user.role)) {
-    return res.status(403).json({ success: false, message: 'Acesso negado ao módulo de solicitações.' });
+  if (!canReadRequests(user.role, user.permissions)) {
+    return res.status(403).json({ success: false, message: 'Usuário sem permissão para consultar solicitações.' });
   }
   next();
 }
 
-function requireRequestApprover(req: Request, res: Response, next: NextFunction) {
-  const user = (req as any).user;
-  if (!user) {
-    return res.status(401).json({ success: false, message: 'Não autorizado. Faça login para continuar.' });
-  }
-  if (!canApproveRequests(user.role)) {
-    return res.status(403).json({ success: false, message: 'Somente Super Admin ou Administrador pode decidir solicitações.' });
+function requireRequestCreator(req: Request, res: Response, next: NextFunction) {
+  if (!canCreateRequests((req as any).user.permissions)) {
+    return res.status(403).json({ success: false, message: 'Usuário sem permissão para abrir solicitações.' });
   }
   next();
 }
@@ -1245,7 +1242,7 @@ app.post('/api/users', requirePermission('manage_users'), async (req, res) => {
   const VALID_PERMISSIONS = [
     'all', 'dashboard', 'dispositivos', 'dispositivos_edit',
     'linhas', 'linhas_edit', 'colaboradores', 'colaboradores_edit',
-    'movimentacoes', 'solicitacoes', 'termos', 'relatorios', 'configuracoes', 'manage_users',
+    'movimentacoes', 'solicitacoes', 'solicitacoes_criar', 'termos', 'relatorios', 'configuracoes', 'manage_users',
   ];
 
   const userRole = (role || 'operador').toLowerCase();
@@ -1391,7 +1388,7 @@ app.put('/api/users/:id', requirePermission('manage_users'), async (req, res) =>
       const VALID_PERMISSIONS = [
         'all', 'dashboard', 'dispositivos', 'dispositivos_edit',
         'linhas', 'linhas_edit', 'colaboradores', 'colaboradores_edit',
-        'movimentacoes', 'solicitacoes', 'termos', 'relatorios', 'configuracoes', 'manage_users',
+        'movimentacoes', 'solicitacoes', 'solicitacoes_criar', 'termos', 'relatorios', 'configuracoes', 'manage_users',
       ];
 
       if (role !== undefined) {
@@ -1551,7 +1548,7 @@ app.put('/api/users/:id', requirePermission('manage_users'), async (req, res) =>
   const VALID_PERMISSIONS = [
     'all', 'dashboard', 'dispositivos', 'dispositivos_edit',
     'linhas', 'linhas_edit', 'colaboradores', 'colaboradores_edit',
-    'movimentacoes', 'solicitacoes', 'termos', 'relatorios', 'configuracoes', 'manage_users',
+    'movimentacoes', 'solicitacoes', 'solicitacoes_criar', 'termos', 'relatorios', 'configuracoes', 'manage_users',
   ];
 
   if (role !== undefined) {
@@ -1869,6 +1866,14 @@ function mergeRow(row: any): any {
 function mapRequestRow(row: any) {
   const createdAt = row.createdAt instanceof Date ? row.createdAt.toISOString() : String(row.createdAt || '');
   const decidedAt = row.decidedAt instanceof Date ? row.decidedAt.toISOString() : row.decidedAt || undefined;
+  const safeData = row.data && typeof row.data === 'object' ? { ...row.data } : {};
+  if (safeData.integration?.managed) {
+    const { ticketId, publicId, updatedAt, checklist, completionObservedAt, history, syncError } = safeData.integration;
+    safeData.integration = {
+      managed: true, ticketId, updatedAt, checklist, completionObservedAt, history, syncError,
+      ticketUrl: ticketPortalLink(publicId),
+    };
+  }
   return {
     id: String(row.id),
     type: row.type,
@@ -1881,7 +1886,7 @@ function mapRequestRow(row: any) {
     decidedAt,
     rejectionReason: row.rejectionReason || undefined,
     movementIds: Array.isArray(row.movementIds) ? row.movementIds : [],
-    data: row.data && typeof row.data === 'object' ? row.data : {},
+    data: safeData,
   };
 }
 
@@ -3098,406 +3103,258 @@ app.delete('/api/collaborators/:id', requirePermission('colaboradores_edit'), as
   res.json({ success: true, message: 'Colaborador excluído.' });
 });
 
-// Solicitações de movimentação são registros independentes; nenhuma rota executa alterações patrimoniais.
-const REQUEST_TYPES = ['Entrega', 'Devolução', 'Transferência', 'Troca de Aparelho'] as const;
+// Novas solicitações usam o fluxo de Chamados. O histórico legado permanece consultável.
+const integratedTypes = ['Devolução', 'Substituição', 'Transferência'] as const;
+const terminalRequestStatuses = ['Concluída', 'Recusada', 'Cancelada'];
+const requestColumns = `id, request_type as type, created_by_id as "requesterId",
+  requester_name as "requesterName", created_at as "createdAt", status, data,
+  decided_by_id as "decidedById", decided_by_name as "decidedByName", decided_at as "decidedAt",
+  rejection_reason as "rejectionReason", movement_ids as "movementIds"`;
 
-app.get('/api/requests', requireRequestsAccess, route(async (req, res) => {
+type StoredRequestIntegration = RequestIntegration & TicketOpening & {
+  lastAttempt?: string;
+  retryAt?: number;
+};
+
+type MovementRequestRow = Omit<RequestRecord, 'createdAt' | 'data'> & {
+  createdAt: Date;
+  data: Record<string, unknown> & { integration?: StoredRequestIntegration };
+};
+
+function auditRequest(q: Queryable, action: string, id: string, user: string, details: string) {
+  return insertAudit(q, {
+    id: randomBytes(16).toString('hex'),
+    action, entityType: 'Solicitação', entityId: id, entityLabel: id, user, details,
+  });
+}
+
+async function synchronizeIntegratedRequest(
+  db: pg.Pool, row: MovementRequestRow, requestedBy: string, minimumInterval = 25_000,
+): Promise<MovementRequestRow> {
+  const integration = row.data.integration;
+  const now = Date.now();
+  if (!integration?.managed || (integration.retryAt || 0) > now ||
+    now - Date.parse(integration.lastAttempt || '') < minimumInterval) return row;
+
+  const attempted = new Date(now).toISOString();
+  // Um único processo pode iniciar a tentativa para o estado observado da linha.
+  const claim = await db.query(
+    `UPDATE movement_requests SET data = jsonb_set(data, '{integration,lastAttempt}', to_jsonb($2::text))
+     WHERE id = $1 AND (data->'integration'->>'lastAttempt') IS NOT DISTINCT FROM $3`,
+    [row.id, attempted, integration.lastAttempt ?? null],
+  );
+  if (claim.rowCount !== 1) return row;
+
+  const next = { ...integration, lastAttempt: attempted };
+  let status = row.status;
+  let rejectionReason = row.rejectionReason;
+  let auditDetails: string | undefined;
+  try {
+    const progress = await requestTicketProgress(row.id, integration.ticketId ? undefined : {
+      requesterEmail: integration.requesterEmail, type: integration.type, description: integration.description,
+    });
+    if (integration.ticketId && (progress.ticketId !== integration.ticketId || progress.publicId !== integration.publicId)) {
+      throw new TicketSyncError('O chamado retornado é diferente do chamado vinculado.');
+    }
+    const history = [...(integration.history || [])];
+    if (progress.status !== row.status || progress.checklist.completed !== integration.checklist?.completed ||
+      progress.checklist.total !== integration.checklist?.total) {
+      history.push({ status: progress.status, updatedAt: progress.updatedAt, checklist: progress.checklist });
+    }
+    Object.assign(next, progress, {
+      history,
+      syncError: null,
+      retryAt: undefined,
+      completionObservedAt: progress.status === 'Concluída' ? integration.completionObservedAt || attempted : undefined,
+    });
+    status = progress.status;
+    rejectionReason = progress.rejectionReason ?? undefined;
+    if (!integration.ticketId || status !== row.status || integration.syncError) {
+      auditDetails = `Chamado #${progress.ticketId} · ${status}`;
+    }
+  } catch (error) {
+    next.syncError = error instanceof TicketSyncError ? error.message : 'Falha de sincronização.';
+    if (error instanceof TicketSyncError && error.retryAfterSeconds > 0) {
+      next.retryAt = now + error.retryAfterSeconds * 1000;
+    }
+    if (next.syncError !== integration.syncError) auditDetails = next.syncError;
+  }
+
+  const data = { ...row.data, integration: next };
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN');
+    const updated = await client.query<MovementRequestRow>(
+      `UPDATE movement_requests SET status = $2, data = $3::jsonb, rejection_reason = $4
+       WHERE id = $1 AND data->'integration'->>'lastAttempt' = $5 RETURNING ${requestColumns}`,
+      [row.id, status, JSON.stringify(data), rejectionReason ?? null, attempted],
+    );
+    if (auditDetails && updated.rowCount) await auditRequest(client, 'SINCRONIZAR', row.id, requestedBy, auditDetails);
+    await client.query('COMMIT');
+    return updated.rows[0] ?? row;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+async function createIntegratedRequest(req: Request, res: Response) {
+  const user = (req as any).user;
+  if (!pool || !isDbConnected) throw new HttpError(503, 'Banco de dados indisponível.');
+  if (!integratedRequests) throw new HttpError(503, 'A abertura de solicitações está temporariamente desativada.');
+
+  const type = integratedTypes.find((value) => value === req.body?.type);
+  const key = req.body?.requestKey;
+  if (!type || typeof key !== 'string' || !/^[a-f0-9]{32}$/.test(key)) {
+    throw new HttpError(400, 'Tipo ou identificador de solicitação inválido.');
+  }
+  const id = 'request-' + key;
+  const requesterName = user.fullName || user.username;
+  const db = pool;
+  const previous = await db.query<MovementRequestRow>(`SELECT ${requestColumns} FROM movement_requests WHERE id = $1`, [id]);
+  if (previous.rows[0]) {
+    const row = previous.rows[0];
+    if (row.requesterId !== String(user.id) || !row.data.integration?.managed) throw new HttpError(409, 'Identificador já utilizado.');
+    return res.json({ success: true, data: mapRequestRow(await synchronizeIntegratedRequest(db, row, requesterName)) });
+  }
+
+  const email = str(user.email)?.toLowerCase() || '';
+  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new HttpError(400, 'Cadastre o e-mail do usuário correspondente ao sistema de chamados.');
+  }
+  const input = req.body?.data;
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new HttpError(400, 'Informe os dados da solicitação.');
+  const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
+  const notes = typeof input.notes === 'string' ? input.notes.trim() : '';
+  if (reason.length < 5 || reason.length > 1500 || notes.length > 1500 ||
+    (input.notes != null && typeof input.notes !== 'string') || reason.includes('\0') || notes.includes('\0')) {
+    throw new HttpError(400, 'Informe o motivo (5 a 1500 caracteres) e observações de até 1500 caracteres.');
+  }
+  const { collaboratorId, deviceId, destinationCollaboratorId } = input;
+  if (typeof collaboratorId !== 'string' || !collaboratorId || typeof deviceId !== 'string' || !deviceId) {
+    throw new HttpError(400, 'Selecione o colaborador responsável e o equipamento.');
+  }
+
+  const client = await db.connect();
+  let row: MovementRequestRow;
+  let created: boolean;
+  try {
+    await client.query('BEGIN');
+    const [owner] = (await client.query('SELECT id, name, department FROM collaborators WHERE id = $1 FOR SHARE', [collaboratorId])).rows;
+    const [device] = (await client.query(
+      'SELECT id, tag, brand, model, imei_1 FROM devices WHERE id = $1 AND current_collaborator_id = $2 FOR SHARE',
+      [deviceId, collaboratorId],
+    )).rows;
+    if (!owner || !device) throw new HttpError(400, 'Selecione um aparelho vinculado ao colaborador.');
+
+    const equipmentName = [device.brand, device.model].filter(Boolean).join(' ');
+    const data: MovementRequestRow['data'] = {
+      collaboratorId: owner.id, collaboratorName: owner.name, department: owner.department,
+      deviceId: device.id, deviceTag: device.tag, deviceName: equipmentName, imei: device.imei_1, reason, notes,
+    };
+    const description = [
+      'Solicitação: ' + type, 'Colaborador: ' + owner.name,
+      'Equipamento: ' + [device.tag || device.imei_1 || device.id, equipmentName].filter(Boolean).join(' · '),
+      'Motivo: ' + reason,
+    ];
+    if (type === 'Transferência') {
+      if (typeof destinationCollaboratorId !== 'string' || !destinationCollaboratorId || destinationCollaboratorId === owner.id) {
+        throw new HttpError(400, 'Selecione um destinatário diferente.');
+      }
+      const [destination] = (await client.query('SELECT id, name FROM collaborators WHERE id = $1 AND active IS TRUE FOR SHARE', [destinationCollaboratorId])).rows;
+      if (!destination) throw new HttpError(400, 'Selecione um colaborador de destino ativo.');
+      Object.assign(data, { destinationCollaboratorId: destination.id, destinationCollaboratorName: destination.name });
+      description.push('Novo responsável: ' + destination.name);
+    }
+    if (notes) description.push('Observações: ' + notes);
+    const text = description.join('\n');
+    if (text.length > 5000) throw new HttpError(400, 'Reduza o texto do motivo ou das observações.');
+    data.integration = {
+      managed: true, type, requesterEmail: email, description: text,
+      history: [{ status: 'Aguardando integração', updatedAt: new Date().toISOString() }],
+    };
+    const result = await client.query<MovementRequestRow>(
+      `INSERT INTO movement_requests (id, request_type, created_by_id, requester_name, data, status, movement_ids)
+       VALUES ($1, $2, $3, $4, $5::jsonb, 'Aguardando integração', ARRAY[]::text[])
+       ON CONFLICT(id) DO NOTHING RETURNING ${requestColumns}`,
+      [id, type, user.id, requesterName, JSON.stringify(data)],
+    );
+    created = result.rowCount === 1;
+    row = result.rows[0] ?? (await client.query<MovementRequestRow>(
+      `SELECT ${requestColumns} FROM movement_requests WHERE id = $1 AND created_by_id = $2`, [id, user.id],
+    )).rows[0];
+    if (!row?.data.integration?.managed) throw new HttpError(409, 'Identificador já utilizado.');
+    if (created) await auditRequest(client, 'CRIAR', id, requesterName, type);
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+  return res.status(created ? 201 : 200).json({
+    success: true, data: mapRequestRow(await synchronizeIntegratedRequest(db, row, requesterName)),
+  });
+}
+
+app.get('/api/requests/options', requireRequestCreator, route(async (_req, res) => {
+  if (!integratedRequests) throw new HttpError(503, 'A abertura de solicitações está temporariamente desativada.');
+  if (!pool || !isDbConnected) throw new HttpError(503, 'Banco de dados indisponível.');
+  const [collaborators, devices] = await Promise.all([
+    pool.query('SELECT id, name as "fullName", department, active FROM collaborators ORDER BY name'),
+    pool.query(`SELECT id, tag as "assetTag", brand, model, imei_1 as imei,
+      current_collaborator_id as "currentCollaboratorId" FROM devices WHERE current_collaborator_id IS NOT NULL ORDER BY tag`),
+  ]);
+  return res.json({ success: true, data: { collaborators: collaborators.rows, devices: devices.rows } });
+}));
+
+async function listRequests(req: Request, res: Response, refresh = false) {
   const user = (req as any).user;
   const seeAll = canViewAllRequests(user.role);
-  if (pool && isDbConnected) {
-    const result = seeAll
-        ? await pool.query(`
-          SELECT id, request_type as type, created_by_id as "requesterId",
-                 requester_name as "requesterName", created_at as "createdAt", status,
-                 decided_by_id as "decidedById", decided_by_name as "decidedByName",
-                 decided_at as "decidedAt", rejection_reason as "rejectionReason",
-                 movement_ids as "movementIds", data
-          FROM movement_requests ORDER BY created_at DESC
-        `)
-      : await pool.query(`
-          SELECT id, request_type as type, created_by_id as "requesterId",
-                 requester_name as "requesterName", created_at as "createdAt", status,
-                 decided_by_id as "decidedById", decided_by_name as "decidedByName",
-                 decided_at as "decidedAt", rejection_reason as "rejectionReason",
-                 movement_ids as "movementIds", data
-          FROM movement_requests WHERE created_by_id = $1 ORDER BY created_at DESC
-        `, [user.id]);
-    return res.json({ success: true, data: result.rows.map(mapRequestRow) });
+  if (!pool || !isDbConnected) {
+    const rows = seeAll ? memoryStore.requests : memoryStore.requests.filter((request) => request.requesterId === user.id);
+    return res.json({ success: true, data: rows.map(mapRequestRow) });
   }
 
-  const rows = seeAll
-    ? memoryStore.requests
-    : memoryStore.requests.filter((request) => request.requesterId === user.id);
-  return res.json({
-    success: true,
-    data: [...rows]
-      .map((request) => ({ ...request, status: request.status || 'Pendente de aprovação', movementIds: request.movementIds || [] }))
-      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
-  });
-}));
+  const db = pool;
+  const { rows } = await db.query<MovementRequestRow>(
+    `SELECT ${requestColumns} FROM movement_requests ${seeAll ? '' : 'WHERE created_by_id = $1'}
+     ORDER BY created_at DESC`, seeAll ? [] : [user.id],
+  );
+  if (!refresh || !integratedRequests) return res.json({ success: true, data: rows.map(mapRequestRow) });
 
-app.post('/api/requests', requireRequestsAccess, route(async (req, res) => {
-  const user = (req as any).user;
-  const requestType = req.body?.type;
-  const submittedData = req.body?.data;
-  if (!REQUEST_TYPES.includes(requestType)) throw new HttpError(400, 'Tipo de solicitação inválido.');
-  if (!submittedData || typeof submittedData !== 'object' || Array.isArray(submittedData)) {
-    throw new HttpError(400, 'Informe os dados da solicitação.');
+  const now = Date.now();
+  const selected = typeof req.body?.requestId === 'string' ? req.body.requestId : undefined;
+  const candidates = rows
+    .filter(({ id, status, data: { integration } }) => {
+      if (!integration?.managed || (integration.retryAt || 0) > now) return false;
+      const elapsed = now - (Date.parse(integration.lastAttempt || '') || 0);
+      const interval = id === selected ? 10_000 : terminalRequestStatuses.includes(status) ? 300_000 : 25_000;
+      return elapsed >= interval;
+    })
+    .sort((a, b) => (Date.parse(a.data.integration?.lastAttempt || '') || 0) -
+      (Date.parse(b.data.integration?.lastAttempt || '') || 0))
+    .slice(0, 6);
+  const prioritized = selected ? rows.find((row) => row.id === selected) : undefined;
+  if (prioritized?.data.integration?.managed && !candidates.includes(prioritized)) {
+    candidates.unshift(prioritized);
   }
+  const requester = user.fullName || user.username;
+  const refreshed = await Promise.all(candidates.map((row) => synchronizeIntegratedRequest(
+    db, row, requester, row.id === selected ? 10_000 : 25_000,
+  )));
+  const byId = new Map(refreshed.map((row) => [row.id, row]));
+  return res.json({ success: true, data: rows.map((row) => mapRequestRow(byId.get(row.id) || row)) });
+}
 
-  const data: Record<string, any> = { ...submittedData };
-  if (requestType === 'Entrega') {
-    data.deliveryDate = str(data.deliveryDate);
-    const cpfDigits = String(data.cpf || '').replace(/\D/g, '');
-    if (!str(data.employeeName) || !str(data.position) || cpfDigits.length !== 11) {
-      throw new HttpError(400, 'Informe nome, CPF com 11 dígitos e cargo do funcionário.');
-    }
-    if (!['Sim', 'Não'].includes(data.isNewLine)) throw new HttpError(400, 'Informe se a linha é nova.');
-    data.cpf = cpfDigits;
-    if (data.isNewLine === 'Não') {
-      if (!str(data.lineId)) throw new HttpError(400, 'Selecione a linha cadastrada.');
-      let line: any;
-      if (pool && isDbConnected) {
-        const lineResult = await pool.query(
-          'SELECT id, phone_number as "phoneNumber", operator as carrier, data FROM phone_lines WHERE id = $1',
-          [data.lineId]
-        );
-        line = lineResult.rows[0] ? mergeRow(lineResult.rows[0]) : undefined;
-      } else {
-        line = memoryStore.lines.find((item: any) => item.id === data.lineId);
-      }
-      if (!line) throw new HttpError(400, 'A linha selecionada não foi encontrada.');
-      let digits = String(line.phoneNumber || '').replace(/\D/g, '');
-      if (digits.startsWith('0055')) digits = digits.slice(4);
-      else if (digits.startsWith('55') && digits.length > 11) digits = digits.slice(2);
-      digits = digits.replace(/^0+/, '');
-      data.lineNumber = line.phoneNumber;
-      data.lineCarrier = line.carrier;
-      data.lineDdd = digits.length >= 10 ? digits.slice(0, 2) : '';
-    } else {
-      delete data.lineId;
-      delete data.lineNumber;
-      delete data.lineCarrier;
-      delete data.lineDdd;
-    }
-  } else if (requestType === 'Devolução') {
-    if (!str(data.collaboratorId)) throw new HttpError(400, 'Selecione o colaborador cadastrado.');
-    const collaboratorId = str(data.collaboratorId);
-    let collaborator: any;
-    let lines: any[];
-    let devices: any[];
-    if (pool && isDbConnected) {
-      const [collabResult, linesResult, devicesResult] = await Promise.all([
-        pool.query(
-          'SELECT id, name as "fullName", department, role as position, data FROM collaborators WHERE id = $1',
-          [collaboratorId]
-        ),
-        pool.query(
-          'SELECT id, phone_number as "phoneNumber", operator as carrier, data FROM phone_lines WHERE current_collaborator_id = $1 ORDER BY phone_number',
-          [collaboratorId]
-        ),
-        pool.query(
-          'SELECT id, tag as "assetTag", brand, model, imei_1 as imei1, data FROM devices WHERE current_collaborator_id = $1 ORDER BY tag',
-          [collaboratorId]
-        ),
-      ]);
-      collaborator = collabResult.rows[0] ? mergeRow(collabResult.rows[0]) : undefined;
-      lines = linesResult.rows.map(mergeRow);
-      devices = devicesResult.rows.map(mergeRow);
-    } else {
-      collaborator = memoryStore.collaborators.find((item: any) => item.id === collaboratorId);
-      lines = memoryStore.lines.filter((item: any) => item.currentCollaboratorId === collaboratorId);
-      devices = memoryStore.devices.filter((item: any) => item.currentCollaboratorId === collaboratorId);
-    }
-    if (!collaborator) throw new HttpError(400, 'O colaborador selecionado não foi encontrado.');
-
-    data.collaboratorId = collaborator.id;
-    data.collaboratorName = collaborator.fullName ?? collaborator.name ?? '';
-    data.department = collaborator.department || '';
-    data.position = collaborator.position ?? collaborator.role ?? '';
-    data.sector = collaborator.sector || '';
-    data.lines = lines.map((line) => ({
-      id: line.id,
-      phoneNumber: line.phoneNumber || '',
-      carrier: line.carrier || '',
-    }));
-    data.devices = devices.map((device) => ({
-      id: device.id,
-      assetTag: device.assetTag || '',
-      brand: device.brand || '',
-      model: device.model || '',
-      imei1: device.imei1 || '',
-    }));
-    // Datas são editáveis e pertencem ao formulário; os dados cadastrais acima são reconstruídos no servidor.
-    data.plannedReturnDate = str(submittedData.plannedReturnDate);
-    delete data.estimatedDeliveryDate;
-  } else if (requestType === 'Transferência') {
-    if (!str(data.originCollaboratorId) || !str(data.deviceId) || !str(data.destinationCollaboratorId)) {
-      throw new HttpError(400, 'Informe colaboradores de origem/destino e aparelho para a transferência.');
-    }
-    if (data.originCollaboratorId === data.destinationCollaboratorId) {
-      throw new HttpError(400, 'Os colaboradores de origem e destino devem ser diferentes.');
-    }
-  } else if (requestType === 'Troca de Aparelho') {
-    if (!str(data.collaboratorId) || !str(data.oldDeviceId) || !str(data.newDeviceId)) {
-      throw new HttpError(400, 'Informe colaborador, aparelho antigo e aparelho novo para a troca.');
-    }
-    if (data.oldDeviceId === data.newDeviceId) throw new HttpError(400, 'Os aparelhos antigo e novo devem ser diferentes.');
-  }
-
-  const requestRecord = {
-    id: `request-${Date.now()}-${randomBytes(4).toString('hex')}`,
-    type: requestType,
-    requesterId: String(user.id),
-    requesterName: str(user.fullName) || str(user.username) || 'Usuário',
-    createdAt: new Date().toISOString(),
-    status: 'Pendente de aprovação',
-    movementIds: [],
-    data,
-  };
-
-  if (pool && isDbConnected) {
-    const result = await pool.query(
-      `INSERT INTO movement_requests (id, request_type, created_by_id, requester_name, created_at, data, status, movement_ids)
-       VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP, $5::jsonb, 'Pendente de aprovação', ARRAY[]::TEXT[])
-       RETURNING id, request_type as type, created_by_id as "requesterId",
-                 requester_name as "requesterName", created_at as "createdAt", status,
-                 decided_by_id as "decidedById", decided_by_name as "decidedByName",
-                 decided_at as "decidedAt", rejection_reason as "rejectionReason",
-                 movement_ids as "movementIds", data`,
-      [requestRecord.id, requestRecord.type, requestRecord.requesterId, requestRecord.requesterName, JSON.stringify(data)]
-    );
-    return res.status(201).json({ success: true, data: mapRequestRow(result.rows[0]) });
-  }
-
-  memoryStore.requests.unshift(requestRecord);
-  return res.status(201).json({ success: true, data: requestRecord });
-}));
-
-app.post('/api/requests/:id/reject', requireRequestApprover, route(async (req, res) => {
-  const user = (req as any).user;
-  const requestId = String(req.params.id || '');
-  const reason = (str(req.body?.reason) || '').trim();
-
-  if (pool && isDbConnected) {
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-      const current = await client.query(
-        `SELECT id, request_type as type, created_by_id as "requesterId",
-                requester_name as "requesterName", created_at as "createdAt", status,
-                decided_by_id as "decidedById", decided_by_name as "decidedByName",
-                decided_at as "decidedAt", rejection_reason as "rejectionReason",
-                movement_ids as "movementIds", data
-         FROM movement_requests WHERE id = $1 FOR UPDATE`,
-        [requestId]
-      );
-      if (!current.rows[0]) throw new HttpError(404, 'Solicitação não encontrada.');
-      if (current.rows[0].status !== 'Pendente de aprovação') {
-        throw new HttpError(409, 'Esta solicitação já foi decidida e não pode ser alterada novamente.');
-      }
-      const updated = await client.query(
-        `UPDATE movement_requests
-         SET status = 'Recusada', decided_by_id = $2, decided_by_name = $3,
-             decided_at = CURRENT_TIMESTAMP, rejection_reason = NULLIF($4, '')
-         WHERE id = $1 AND status = 'Pendente de aprovação'
-         RETURNING id, request_type as type, created_by_id as "requesterId",
-                   requester_name as "requesterName", created_at as "createdAt", status,
-                   decided_by_id as "decidedById", decided_by_name as "decidedByName",
-                   decided_at as "decidedAt", rejection_reason as "rejectionReason",
-                   movement_ids as "movementIds", data`,
-        [requestId, String(user.id), str(user.fullName) || str(user.username), reason]
-      );
-      if (!updated.rows[0]) throw new HttpError(409, 'Esta solicitação já foi decidida e não pode ser alterada novamente.');
-      await client.query('COMMIT');
-      return res.json({ success: true, data: mapRequestRow(updated.rows[0]) });
-    } catch (error) {
-      try { await client.query('ROLLBACK'); } catch { /* já encerrada */ }
-      throw error;
-    } finally {
-      client.release();
-    }
-  }
-
-  const requestIndex = memoryStore.requests.findIndex((item: any) => item.id === requestId);
-  if (requestIndex < 0) throw new HttpError(404, 'Solicitação não encontrada.');
-  const request = memoryStore.requests[requestIndex];
-  if ((request.status || 'Pendente de aprovação') !== 'Pendente de aprovação') {
-    throw new HttpError(409, 'Esta solicitação já foi decidida e não pode ser alterada novamente.');
-  }
-  const decidedRequest = {
-    ...request,
-    status: 'Recusada',
-    decidedById: String(user.id),
-    decidedByName: str(user.fullName) || str(user.username),
-    decidedAt: new Date().toISOString(),
-    rejectionReason: reason || undefined,
-  };
-  memoryStore.requests[requestIndex] = decidedRequest;
-  return res.json({ success: true, data: decidedRequest });
-}));
-
-app.post('/api/requests/:id/approve', requireRequestApprover, route(async (req, res) => {
-  const user = (req as any).user;
-  const requestId = String(req.params.id || '');
-  const devices = Array.isArray(req.body?.devices) ? req.body.devices : [];
-  const lines = Array.isArray(req.body?.lines) ? req.body.lines : [];
-  const movements = Array.isArray(req.body?.movements) ? req.body.movements : [];
-  const auditLogs = Array.isArray(req.body?.auditLogs) ? req.body.auditLogs : [];
-  const expected = req.body?.expected || {};
-  if (movements.length === 0) throw new HttpError(400, 'A aprovação precisa registrar ao menos uma movimentação.');
-
-  if (pool && isDbConnected) {
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-      const current = await client.query(
-        `SELECT id, request_type as type, created_by_id as "requesterId",
-                requester_name as "requesterName", created_at as "createdAt", status,
-                decided_by_id as "decidedById", decided_by_name as "decidedByName",
-                decided_at as "decidedAt", rejection_reason as "rejectionReason",
-                movement_ids as "movementIds", data
-         FROM movement_requests WHERE id = $1 FOR UPDATE`,
-        [requestId]
-      );
-      if (!current.rows[0]) throw new HttpError(404, 'Solicitação não encontrada.');
-      if (current.rows[0].status !== 'Pendente de aprovação') {
-        throw new HttpError(409, 'Esta solicitação já foi decidida e não pode ser aprovada novamente.');
-      }
-      if (current.rows[0].type !== req.body?.type) throw new HttpError(400, 'O fluxo enviado não corresponde ao tipo da solicitação.');
-
-      for (const expectedDevice of Array.isArray(expected.devices) ? expected.devices : []) {
-        const fresh = await client.query(
-          `SELECT status, current_collaborator_id as "currentCollaboratorId",
-                  current_line_id as "associatedLineId" FROM devices WHERE id = $1 FOR UPDATE`,
-          [expectedDevice.id]
-        );
-        const row = fresh.rows[0];
-        if (!row || row.status !== expectedDevice.status ||
-            String(row.currentCollaboratorId || '') !== String(expectedDevice.currentCollaboratorId || '') ||
-            String(row.associatedLineId || '') !== String(expectedDevice.associatedLineId || '')) {
-          throw new HttpError(409, 'Os dados do aparelho mudaram após a abertura do modal. Atualize a tela e tente novamente.');
-        }
-      }
-      for (const expectedLine of Array.isArray(expected.lines) ? expected.lines : []) {
-        const fresh = await client.query(
-          `SELECT status, current_collaborator_id as "currentCollaboratorId",
-                  current_device_id as "associatedDeviceId" FROM phone_lines WHERE id = $1 FOR UPDATE`,
-          [expectedLine.id]
-        );
-        const row = fresh.rows[0];
-        if (!row || row.status !== expectedLine.status ||
-            String(row.currentCollaboratorId || '') !== String(expectedLine.currentCollaboratorId || '') ||
-            String(row.associatedDeviceId || '') !== String(expectedLine.associatedDeviceId || '')) {
-          throw new HttpError(409, 'Os dados da linha mudaram após a abertura do modal. Atualize a tela e tente novamente.');
-        }
-      }
-
-      const movementIds = movements.map((movement: any) => String(movement.id));
-      const approvedAt = new Date().toISOString();
-      const approverName = str(user.fullName) || str(user.username);
-      const requestApproval = {
-        requestId,
-        requestType: current.rows[0].type,
-        requesterName: current.rows[0].requesterName,
-        requestedAt: current.rows[0].createdAt instanceof Date
-          ? current.rows[0].createdAt.toISOString()
-          : String(current.rows[0].createdAt),
-        approverName,
-        approvedAt,
-        primaryMovementId: movementIds[0],
-      };
-      const approvedMovements = movements.map((movement: any) => ({ ...movement, requestApproval }));
-
-      for (const device of devices) await upsertDevice(client, device);
-      for (const line of lines) await upsertLine(client, line);
-      for (const movement of approvedMovements) await upsertMovement(client, movement);
-      for (const audit of auditLogs) await insertAudit(client, { ...audit, user: str(user.fullName) || str(user.username) });
-
-      const updated = await client.query(
-        `UPDATE movement_requests
-         SET status = 'Aprovada', decided_by_id = $2, decided_by_name = $3,
-             decided_at = $5::TIMESTAMP WITH TIME ZONE, movement_ids = $4::TEXT[]
-         WHERE id = $1 AND status = 'Pendente de aprovação'
-         RETURNING id, request_type as type, created_by_id as "requesterId",
-                   requester_name as "requesterName", created_at as "createdAt", status,
-                   decided_by_id as "decidedById", decided_by_name as "decidedByName",
-                   decided_at as "decidedAt", rejection_reason as "rejectionReason",
-                   movement_ids as "movementIds", data`,
-         [requestId, String(user.id), approverName, movementIds, approvedAt]
-      );
-      if (!updated.rows[0]) throw new HttpError(409, 'Esta solicitação já foi decidida e não pode ser aprovada novamente.');
-      await client.query('COMMIT');
-      return res.json({ success: true, data: {
-        request: mapRequestRow(updated.rows[0]), devices, lines, movements: approvedMovements,
-      } });
-    } catch (error) {
-      try { await client.query('ROLLBACK'); } catch { /* já encerrada */ }
-      throw error;
-    } finally {
-      client.release();
-    }
-  }
-
-  const request = memoryStore.requests.find((item: any) => item.id === requestId);
-  if (!request) throw new HttpError(404, 'Solicitação não encontrada.');
-  if ((request.status || 'Pendente de aprovação') !== 'Pendente de aprovação') {
-    throw new HttpError(409, 'Esta solicitação já foi decidida e não pode ser aprovada novamente.');
-  }
-  if (request.type !== req.body?.type) throw new HttpError(400, 'O fluxo enviado não corresponde ao tipo da solicitação.');
-  for (const expectedDevice of Array.isArray(expected.devices) ? expected.devices : []) {
-    const row = memoryStore.devices.find((item: any) => item.id === expectedDevice.id);
-    if (!row || row.status !== expectedDevice.status ||
-        String(row.currentCollaboratorId || '') !== String(expectedDevice.currentCollaboratorId || '') ||
-        String(row.associatedLineId || '') !== String(expectedDevice.associatedLineId || '')) {
-      throw new HttpError(409, 'Os dados do aparelho mudaram após a abertura do modal. Atualize a tela e tente novamente.');
-    }
-  }
-  for (const expectedLine of Array.isArray(expected.lines) ? expected.lines : []) {
-    const row = memoryStore.lines.find((item: any) => item.id === expectedLine.id);
-    if (!row || row.status !== expectedLine.status ||
-        String(row.currentCollaboratorId || '') !== String(expectedLine.currentCollaboratorId || '') ||
-        String(row.associatedDeviceId || '') !== String(expectedLine.associatedDeviceId || '')) {
-      throw new HttpError(409, 'Os dados da linha mudaram após a abertura do modal. Atualize a tela e tente novamente.');
-    }
-  }
-  const replaceById = (target: any[], incoming: any[]) => {
-    for (const item of incoming) {
-      const index = target.findIndex((existing) => existing.id === item.id);
-      if (index < 0) target.unshift(item);
-      else target[index] = { ...target[index], ...item };
-    }
-  };
-  const approvedAt = new Date().toISOString();
-  const approverName = str(user.fullName) || str(user.username);
-  const movementIds = movements.map((movement: any) => String(movement.id));
-  const requestApproval = {
-    requestId,
-    requestType: request.type,
-    requesterName: request.requesterName,
-    requestedAt: request.createdAt,
-    approverName,
-    approvedAt,
-    primaryMovementId: movementIds[0],
-  };
-  const approvedMovements = movements.map((movement: any) => ({ ...movement, requestApproval }));
-
-  replaceById(memoryStore.devices, devices);
-  replaceById(memoryStore.lines, lines);
-  replaceById(memoryStore.movements, approvedMovements);
-  replaceById(memoryStore.auditLogs, auditLogs.map((audit: any) => ({ ...audit, user: str(user.fullName) || str(user.username) })));
-  const decidedRequest = {
-    ...request,
-    status: 'Aprovada',
-    decidedById: String(user.id),
-    decidedByName: approverName,
-    decidedAt: approvedAt,
-    movementIds,
-  };
-  const index = memoryStore.requests.findIndex((item: any) => item.id === requestId);
-  memoryStore.requests[index] = decidedRequest;
-  return res.json({ success: true, data: { request: decidedRequest, devices, lines, movements: approvedMovements } });
-}));
+app.get('/api/requests', requireRequestsAccess, route(listRequests));
+app.post('/api/requests/sync', requireRequestsAccess, route((req, res) => listRequests(req, res, true)));
+app.post('/api/requests', requireRequestCreator, route(createIntegratedRequest));
+app.post(['/api/requests/:id/approve', '/api/requests/:id/reject'], (_req, res) => {
+  res.status(403).json({ success: false, message: 'As decisões são realizadas no sistema de chamados.' });
+});
 
 // 7. Movimentações Patrimoniais
 app.get('/api/movements', requireReadAccess, route(async (_req, res) => {

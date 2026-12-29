@@ -3,12 +3,12 @@ import { ComputersView } from './views/ComputersView';
 import React, { useState } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { Sidebar, NavTab } from './components/Sidebar';
-import { Device, PhoneLine, Collaborator, DocumentTerm, MovementType, RequestRecord, User } from './types';
+import { Device, PhoneLine, Collaborator, DocumentTerm, MovementType, User } from './types';
 import { dataService } from './services/dataStorage';
 import { authService } from './services/authService';
 import { apiClient } from './services/apiClient';
 import { LoginView } from './views/LoginView';
-import { canAccessRequests } from './config/requestAccess';
+import { canCreateRequests, canReadRequests } from './config/requestAccess';
 import { Menu } from 'lucide-react';
 
 // Views e modais são carregados sob demanda (React.lazy): o bundle inicial fica
@@ -150,7 +150,8 @@ export default function App() {
   const [refreshKey, setRefreshKey] = useState(0);
   const [loadedScreen, setLoadedScreen] = useState('');
   const screenKey = currentUser ? currentUser.id + '/' + activeTab + '/' + location.key : '';
-  const isScreenLoading = activeTab !== 'computadores' && loadedScreen !== screenKey;
+  const usesSharedScreenCache = activeTab !== 'computadores' && activeTab !== 'solicitacoes';
+  const isScreenLoading = usesSharedScreenCache && loadedScreen !== screenKey;
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
 
   const handleToggleSidebarCollapse = () => {
@@ -230,7 +231,7 @@ export default function App() {
 
   // Aguarda os dados oficiais antes de montar cada tela que usa o cache compartilhado.
   React.useEffect(() => {
-    if (!currentUser || activeTab === 'computadores') return;
+    if (!currentUser || normalizedPath === '/login' || !usesSharedScreenCache) return;
     let active = true;
     const load = async () => {
       try {
@@ -246,7 +247,7 @@ export default function App() {
     };
     void load();
     return () => { active = false; };
-  }, [currentUser, activeTab, screenKey]);
+  }, [currentUser, normalizedPath, screenKey, usesSharedScreenCache]);
 
   // Rotas protegidas: sem sessão, manda para /login guardando o caminho de origem
   React.useEffect(() => {
@@ -280,7 +281,7 @@ export default function App() {
     if (currentUser && activeTab !== 'dashboard') {
       const perms = currentUser.permissions || [];
       const hasPerm = activeTab === 'solicitacoes'
-        ? canAccessRequests(currentUser.role)
+        ? (canReadRequests(currentUser.role, currentUser.permissions) || canCreateRequests(currentUser.permissions))
         : currentUser.role === 'admin' || perms.includes('all') || perms.includes(activeTab === 'computadores' ? 'dispositivos' : activeTab);
       if (!hasPerm) {
         navigate(tabToPath.dashboard, { replace: true });
@@ -293,7 +294,6 @@ export default function App() {
   const [movementPreselectDeviceId, setMovementPreselectDeviceId] = useState<string | undefined>();
   const [movementPreselectCollaboratorId, setMovementPreselectCollaboratorId] = useState<string | undefined>();
   const [movementDefaultFlow, setMovementDefaultFlow] = useState<'entrega' | 'devolucao' | 'transferencia' | 'troca'>('entrega');
-  const [movementApprovalRequest, setMovementApprovalRequest] = useState<RequestRecord | null>(null);
 
   const [isDeviceModalOpen, setIsDeviceModalOpen] = useState(false);
   const [deviceToEdit, setDeviceToEdit] = useState<Device | null>(null);
@@ -318,42 +318,9 @@ export default function App() {
     flow: 'entrega' | 'devolucao' | 'transferencia' | 'troca' = 'entrega',
     collaboratorId?: string
   ) => {
-    setMovementApprovalRequest(null);
     setMovementPreselectDeviceId(deviceId);
     setMovementDefaultFlow(flow);
     setMovementPreselectCollaboratorId(collaboratorId);
-    setIsMovementModalOpen(true);
-  };
-
-  const handleApproveRequest = (request: RequestRecord) => {
-    const flowByType = {
-      Entrega: 'entrega',
-      Devolução: 'devolucao',
-      Transferência: 'transferencia',
-      'Troca de Aparelho': 'troca',
-    } as const;
-    const data = request.data || {};
-    let deviceId: string | undefined;
-    let collaboratorId: string | undefined;
-    if (request.type === 'Devolução') {
-      deviceId = data.devices?.[0]?.id;
-      collaboratorId = data.collaboratorId;
-    } else if (request.type === 'Transferência') {
-      deviceId = data.deviceId;
-      collaboratorId = data.destinationCollaboratorId;
-    } else if (request.type === 'Troca de Aparelho') {
-      deviceId = data.oldDeviceId;
-      collaboratorId = data.collaboratorId;
-    } else {
-      const cpf = String(data.cpf || '').replace(/\D/g, '');
-      collaboratorId = dataService.getCollaborators().find((collaborator) =>
-        cpf && String(collaborator.cpf || '').replace(/\D/g, '') === cpf
-      )?.id;
-    }
-    setMovementApprovalRequest(request);
-    setMovementPreselectDeviceId(deviceId);
-    setMovementPreselectCollaboratorId(collaboratorId);
-    setMovementDefaultFlow(flowByType[request.type]);
     setIsMovementModalOpen(true);
   };
 
@@ -511,11 +478,10 @@ export default function App() {
               onOpenMovementModal={(flow) => handleOpenMovementModal(undefined, flow || 'entrega')}
               onViewTerm={handleViewTerm}
               currentUser={currentUser}
-              onApproveRequest={handleApproveRequest}
             />
           )}
 
-          {activeTab === 'solicitacoes' && canAccessRequests(currentUser.role) && (
+          {activeTab === 'solicitacoes' && (canReadRequests(currentUser.role, currentUser.permissions) || canCreateRequests(currentUser.permissions)) && (
             <RequestsView currentUser={currentUser} />
           )}
 
@@ -549,12 +515,11 @@ export default function App() {
         {isMovementModalOpen && (
           <MovementModal
             isOpen={isMovementModalOpen}
-            onClose={() => { setIsMovementModalOpen(false); setMovementApprovalRequest(null); }}
+            onClose={() => setIsMovementModalOpen(false)}
             onSuccess={triggerRefresh}
             preselectedDeviceId={movementPreselectDeviceId}
             preselectedCollaboratorId={movementPreselectCollaboratorId}
             defaultFlow={movementDefaultFlow}
-            approvalRequest={movementApprovalRequest}
           />
         )}
 

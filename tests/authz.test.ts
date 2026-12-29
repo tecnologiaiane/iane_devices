@@ -249,28 +249,28 @@ const ROTAS: AuthzCase[] = [
 
   // Solicitacoes
   ['GET /api/requests - sem token', 'GET', '/api/requests', null, () => '', 401],
-  ['GET /api/requests - viewer', 'GET', '/api/requests', null, (u) => u.viewerToken, 200],
-  ['GET /api/requests - operador', 'GET', '/api/requests', null, (u) => u.operadorToken, 200],
+  ['GET /api/requests - viewer', 'GET', '/api/requests', null, (u) => u.viewerToken, 403],
+  ['GET /api/requests - operador', 'GET', '/api/requests', null, (u) => u.operadorToken, 403],
   ['GET /api/requests - gestor', 'GET', '/api/requests', null, (u) => u.gestorToken, 200],
   ['GET /api/requests - admin', 'GET', '/api/requests', null, (u) => u.adminToken, 200],
 
   ['POST /api/requests - sem token', 'POST', '/api/requests', { type: 'Entrega', data: { employeeName: 'X', cpf: '12345678901', position: 'Y', isNewLine: 'Não' } }, () => '', 401],
-  ['POST /api/requests - viewer', 'POST', '/api/requests', { type: 'Entrega', data: { employeeName: 'X', cpf: '12345678901', position: 'Y', isNewLine: 'Não' } }, (u) => u.viewerToken, 400],
-  ['POST /api/requests - operador', 'POST', '/api/requests', { type: 'Entrega', data: { employeeName: 'X', cpf: '12345678901', position: 'Y', isNewLine: 'Não' } }, (u) => u.operadorToken, 400],
-  ['POST /api/requests - gestor', 'POST', '/api/requests', { type: 'Entrega', data: { employeeName: 'X', cpf: '12345678901', position: 'Y', isNewLine: 'Não' } }, (u) => u.gestorToken, 400],
-  ['POST /api/requests - admin', 'POST', '/api/requests', { type: 'Entrega', data: { employeeName: 'X', cpf: '12345678901', position: 'Y', isNewLine: 'Não' } }, (u) => u.adminToken, 400],
+  ['POST /api/requests - viewer', 'POST', '/api/requests', { type: 'Entrega', data: { employeeName: 'X', cpf: '12345678901', position: 'Y', isNewLine: 'Não' } }, (u) => u.viewerToken, 403],
+  ['POST /api/requests - operador', 'POST', '/api/requests', { type: 'Entrega', data: { employeeName: 'X', cpf: '12345678901', position: 'Y', isNewLine: 'Não' } }, (u) => u.operadorToken, 403],
+  ['POST /api/requests - gestor', 'POST', '/api/requests', { type: 'Entrega', data: { employeeName: 'X', cpf: '12345678901', position: 'Y', isNewLine: 'Não' } }, (u) => u.gestorToken, 403],
+  ['POST /api/requests - admin', 'POST', '/api/requests', { type: 'Entrega', data: { employeeName: 'X', cpf: '12345678901', position: 'Y', isNewLine: 'Não' } }, (u) => u.adminToken, 403],
 
   ['POST /api/requests/:id/reject - sem token', 'POST', '/api/requests/x/reject', { reason: 'r' }, () => '', 401],
   ['POST /api/requests/:id/reject - viewer', 'POST', '/api/requests/x/reject', { reason: 'r' }, (u) => u.viewerToken, 403],
   ['POST /api/requests/:id/reject - operador', 'POST', '/api/requests/x/reject', { reason: 'r' }, (u) => u.operadorToken, 403],
   ['POST /api/requests/:id/reject - gestor', 'POST', '/api/requests/x/reject', { reason: 'r' }, (u) => u.gestorToken, 403],
-  ['POST /api/requests/:id/reject - admin', 'POST', '/api/requests/x/reject', { reason: 'r' }, (u) => u.adminToken, 404],
+  ['POST /api/requests/:id/reject - admin', 'POST', '/api/requests/x/reject', { reason: 'r' }, (u) => u.adminToken, 403],
 
   ['POST /api/requests/:id/approve - sem token', 'POST', '/api/requests/x/approve', { type: 'Entrega', movements: [] }, () => '', 401],
   ['POST /api/requests/:id/approve - viewer', 'POST', '/api/requests/x/approve', { type: 'Entrega', movements: [] }, (u) => u.viewerToken, 403],
   ['POST /api/requests/:id/approve - operador', 'POST', '/api/requests/x/approve', { type: 'Entrega', movements: [] }, (u) => u.operadorToken, 403],
   ['POST /api/requests/:id/approve - gestor', 'POST', '/api/requests/x/approve', { type: 'Entrega', movements: [] }, (u) => u.gestorToken, 403],
-  ['POST /api/requests/:id/approve - admin', 'POST', '/api/requests/x/approve', { type: 'Entrega', movements: [] }, (u) => u.adminToken, 400],
+  ['POST /api/requests/:id/approve - admin', 'POST', '/api/requests/x/approve', { type: 'Entrega', movements: [] }, (u) => u.adminToken, 403],
 
   // Movimentos
   ['GET /api/movements - sem token', 'GET', '/api/movements', null, () => '', 401],

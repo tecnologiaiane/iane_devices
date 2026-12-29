@@ -164,8 +164,20 @@ export interface CatalogItem {
 
 export type Catalogs = Record<CatalogType, CatalogItem[]>;
 
-export type RequestType = 'Entrega' | 'Devolução' | 'Transferência' | 'Troca de Aparelho';
-export type RequestStatus = 'Pendente de aprovação' | 'Aprovada' | 'Recusada';
+export type RequestType = 'Entrega' | 'Devolução' | 'Transferência' | 'Troca de Aparelho' | 'Substituição';
+export type RequestStatus = 'Pendente de aprovação' | 'Aprovada' | 'Recusada' | 'Aguardando integração' | 'Em andamento' | 'Aguardando' | 'Aguardando finalização' | 'Concluída' | 'Cancelada';
+
+export interface RequestIntegration {
+  managed: true;
+  ticketId?: number;
+  publicId?: string;
+  ticketUrl?: string;
+  updatedAt?: string;
+  completionObservedAt?: string;
+  checklist?: { total: number; completed: number };
+  syncError?: string | null;
+  history: { status: RequestStatus; updatedAt: string; checklist?: { total: number; completed: number } }[];
+}
 
 export interface RequestRecord {
   id: string;
@@ -179,7 +191,7 @@ export interface RequestRecord {
   decidedAt?: string;
   rejectionReason?: string;
   movementIds?: string[];
-  data: Record<string, any>;
+  data: Record<string, any> & { integration?: RequestIntegration };
 }
 
 export type TermType = 

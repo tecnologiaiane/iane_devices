@@ -24,7 +24,7 @@ import { authService } from './authService';
 import { todayISO, nowLocalDateTime } from '../utils/dates';
 import { DEPARTMENTS, SECTORS } from '../utils/collaborators';
 import { INITIAL_ACCESSORIES, INITIAL_DEVICE_STATUSES, INITIAL_LINE_STATUSES } from '../utils/assetCatalogs';
-import { canAccessRequests, canApproveRequests, canViewAllRequests } from '../config/requestAccess';
+import { canReadRequests, canViewAllRequests } from '../config/requestAccess';
 import { encryptSensitiveFields, decryptSensitiveFields } from '../utils/encryptedFields';
 
 const STORAGE_KEYS = {
@@ -478,7 +478,7 @@ class DataStorageService {
 
   public getRequests(): RequestRecord[] {
     const user = authService.getCurrentUser();
-    if (!user || !canAccessRequests(user.role)) return [];
+    if (!user || !canReadRequests(user.role, user.permissions)) return [];
     const cached = this.get<RequestRecord[]>(STORAGE_KEYS.REQUESTS, []);
     const requests = cached.map((request) => ({
       ...request,
@@ -501,11 +501,20 @@ class DataStorageService {
     return this.getRequests();
   }
 
+  public async refreshRequests(requestId?: string): Promise<RequestRecord[]> {
+    const response = await apiClient.post<RequestRecord[]>('/api/requests/sync', { requestId });
+    if (!response.success || !Array.isArray(response.data)) {
+      throw new Error(response.message || response.error || 'Não foi possível atualizar as solicitações.');
+    }
+    this.set(STORAGE_KEYS.REQUESTS, response.data);
+    return this.getRequests();
+  }
+
   public async createRequest(
     type: RequestType,
-    data: Record<string, any>
+    data: Record<string, any>, requestKey?: string
   ): Promise<{ success: boolean; message: string; request?: RequestRecord }> {
-    const res = await apiClient.post<RequestRecord>('/api/requests', { type, data });
+    const res = await apiClient.post<RequestRecord>('/api/requests', { type, data, requestKey });
     if (!res.success || !res.data) {
       return { success: false, message: res.message || res.error || 'Não foi possível registrar a solicitação.' };
     }
@@ -514,146 +523,6 @@ class DataStorageService {
     return { success: true, message: 'Solicitação registrada com sucesso.', request: res.data };
   }
 
-  public async rejectRequest(
-    requestId: string,
-    reason?: string
-  ): Promise<{ success: boolean; message: string; request?: RequestRecord }> {
-    const user = authService.getCurrentUser();
-    if (!user || !canApproveRequests(user.role)) {
-      return { success: false, message: 'Somente Super Admin ou Administrador pode recusar solicitações.' };
-    }
-    const response = await apiClient.post<RequestRecord>(
-      `/api/requests/${encodeURIComponent(requestId)}/reject`,
-      { reason: reason || '' }
-    );
-    if (!response.success || !response.data) {
-      return { success: false, message: response.message || response.error || 'Não foi possível recusar a solicitação.' };
-    }
-    const requests = this.get<RequestRecord[]>(STORAGE_KEYS.REQUESTS, []);
-    this.set(STORAGE_KEYS.REQUESTS, requests.map((request) => request.id === requestId ? response.data! : request));
-    return { success: true, message: 'Solicitação recusada.', request: response.data };
-  }
-
-  /** Simula o fluxo oficial existente em cache e confirma as alterações e a decisão numa transação única do servidor. */
-  public async approveRequestWithMovement(
-    requestId: string,
-    type: RequestType,
-    params: Record<string, any>
-  ): Promise<{ success: boolean; message: string; request?: RequestRecord; movements?: Movement[] }> {
-    const user = authService.getCurrentUser();
-    if (!user || !canApproveRequests(user.role)) {
-      return { success: false, message: 'Somente Super Admin ou Administrador pode aprovar solicitações.' };
-    }
-    const cachedRequest = this.get<RequestRecord[]>(STORAGE_KEYS.REQUESTS, []).find((item) => item.id === requestId);
-    if (!cachedRequest) return { success: false, message: 'Solicitação não encontrada. Atualize a tela e tente novamente.' };
-    if ((cachedRequest.status || 'Pendente de aprovação') !== 'Pendente de aprovação') {
-      return { success: false, message: 'Esta solicitação já foi decidida e não pode ser aprovada novamente.' };
-    }
-    if (cachedRequest.type !== type) {
-      return { success: false, message: 'O tipo do fluxo não corresponde ao tipo da solicitação.' };
-    }
-
-    const keys = [STORAGE_KEYS.DEVICES, STORAGE_KEYS.LINES, STORAGE_KEYS.COLLABORATORS, STORAGE_KEYS.MOVEMENTS, STORAGE_KEYS.AUDIT, STORAGE_KEYS.TERMS];
-    const rawBefore = new Map(keys.map((key) => [key, localStorage.getItem(key)]));
-    const devicesBefore = this.getDevices();
-    const linesBefore = this.getLines();
-    const movementsBefore = this.getMovements();
-    const auditBefore = this.getAuditLogs();
-    const oldDeviceIds = new Set(devicesBefore.map((item) => item.id));
-    const oldLineIds = new Set(linesBefore.map((item) => item.id));
-    const oldMovementIds = new Set(movementsBefore.map((item) => item.id));
-    const oldAuditIds = new Set(auditBefore.map((item) => item.id));
-
-    let operationResult: { success: boolean; message: string } = { success: false, message: 'Não foi possível executar o fluxo.' };
-    let deviceUpdates: Device[] = [];
-    let lineUpdates: PhoneLine[] = [];
-    let newMovements: Movement[] = [];
-    let newAuditLogs: AuditLog[] = [];
-    this.suppressApiWrites = true;
-    try {
-      const date = String(params.date || todayISO());
-      const flowParams = { ...params, date, registeredBy: params.registeredBy || user.fullName };
-      if (type === 'Entrega') operationResult = this.executeDelivery(flowParams as any);
-      else if (type === 'Devolução') operationResult = this.executeReturn(flowParams as any);
-      else if (type === 'Transferência') operationResult = this.executeTransfer(flowParams as any);
-      else operationResult = this.executeSwap(flowParams as any);
-
-      if (operationResult.success) {
-        const devicesAfter = this.getDevices();
-        const linesAfter = this.getLines();
-        deviceUpdates = devicesAfter.filter((item) => {
-          const old = devicesBefore.find((candidate) => candidate.id === item.id);
-          return !old || JSON.stringify(old) !== JSON.stringify(item);
-        });
-        lineUpdates = linesAfter.filter((item) => {
-          const old = linesBefore.find((candidate) => candidate.id === item.id);
-          return !old || JSON.stringify(old) !== JSON.stringify(item);
-        });
-        newMovements = this.getMovements().filter((item) => !oldMovementIds.has(item.id));
-        newAuditLogs = this.getAuditLogs().filter((item) => !oldAuditIds.has(item.id));
-        if (!newMovements.length) {
-          operationResult = { success: false, message: 'O fluxo terminou sem registrar uma movimentação.' };
-        }
-      }
-    } catch (error: any) {
-      operationResult = { success: false, message: error?.message || 'Falha ao executar o fluxo de movimentação.' };
-    } finally {
-      this.suppressApiWrites = false;
-      for (const [key, value] of rawBefore) {
-        if (value === null) localStorage.removeItem(key);
-        else localStorage.setItem(key, value);
-      }
-    }
-
-    if (!operationResult.success) return operationResult;
-
-    const expectedDevices = deviceUpdates.filter((item) => oldDeviceIds.has(item.id)).map((item) => {
-      const before = devicesBefore.find((candidate) => candidate.id === item.id)!;
-      return { id: before.id, status: before.status, currentCollaboratorId: before.currentCollaboratorId, associatedLineId: before.associatedLineId };
-    });
-    const expectedLines = lineUpdates.filter((item) => oldLineIds.has(item.id)).map((item) => {
-      const before = linesBefore.find((candidate) => candidate.id === item.id)!;
-      return { id: before.id, status: before.status, currentCollaboratorId: before.currentCollaboratorId, associatedDeviceId: before.associatedDeviceId };
-    });
-    const response = await apiClient.post<{
-      request: RequestRecord;
-      devices: Device[];
-      lines: PhoneLine[];
-      movements: Movement[];
-    }>(`/api/requests/${encodeURIComponent(requestId)}/approve`, {
-      type,
-      devices: deviceUpdates,
-      lines: lineUpdates,
-      movements: newMovements,
-      auditLogs: newAuditLogs,
-      expected: { devices: expectedDevices, lines: expectedLines },
-    });
-    if (!response.success || !response.data) {
-      return { success: false, message: response.message || response.error || 'Não foi possível aprovar a solicitação.' };
-    }
-
-    const mergeById = <T extends { id: string }>(current: T[], updates: T[]): T[] => {
-      const merged = [...current];
-      for (const item of updates) {
-        const index = merged.findIndex((candidate) => candidate.id === item.id);
-        if (index < 0) merged.unshift(item);
-        else merged[index] = { ...merged[index], ...item };
-      }
-      return merged;
-    };
-    this.set(STORAGE_KEYS.DEVICES, mergeById(devicesBefore, response.data.devices || []));
-    this.set(STORAGE_KEYS.LINES, mergeById(linesBefore, response.data.lines || []));
-    this.set(STORAGE_KEYS.MOVEMENTS, [...(response.data.movements || []), ...movementsBefore]);
-    this.set(STORAGE_KEYS.AUDIT, [...newAuditLogs, ...auditBefore].slice(0, 200));
-    const requests = this.get<RequestRecord[]>(STORAGE_KEYS.REQUESTS, []);
-    this.set(STORAGE_KEYS.REQUESTS, requests.map((item) => item.id === requestId ? response.data!.request : item));
-    return {
-      success: true,
-      message: 'Solicitação aprovada e movimentação registrada.',
-      request: response.data.request,
-      movements: response.data.movements,
-    };
-  }
 
   public async fetchTerms(): Promise<DocumentTerm[]> {
     const res = await apiClient.get<DocumentTerm[]>('/api/terms');
