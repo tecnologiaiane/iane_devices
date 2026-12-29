@@ -1,3 +1,6 @@
+import type { UserRole } from '../config/userRoles';
+export type { UserRole } from '../config/userRoles';
+
 export type DeviceStatus = string;
 
 export type DeviceCondition = 
@@ -278,8 +281,6 @@ export interface DashboardMetrics {
   pendingTermsCount: number;
   inconsistenciesCount: number;
 }
-
-export type UserRole = 'admin' | 'gestor' | 'operador' | 'visualizador';
 
 export interface User {
   id: string;

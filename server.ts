@@ -18,6 +18,7 @@ import { promises as fs } from 'fs';
 import { requestTicketProgress, ticketPortalLink, TicketSyncError, type TicketOpening } from './src/lib/equipmentRequests';
 import type { RequestIntegration, RequestRecord } from './src/types';
 import { canViewAllRequests, canCreateRequests, canReadRequests, canDecideLegacyRequests, isLegacyRequest } from './src/config/requestAccess';
+import { USER_ROLES, parseUserRole, isPrivilegedUserRole } from './src/config/userRoles';
 
 dotenv.config();
 
@@ -1244,8 +1245,6 @@ app.post('/api/users', requirePermission('manage_users'), async (req, res) => {
   const trimmedUsername = username.trim();
   const id = `user-${Date.now()}`;
 
-  // Lista fixa de roles válidas.
-  const VALID_ROLES = ['admin', 'operador'];
   // Lista conhecida de permissions válidas.
   const VALID_PERMISSIONS = [
     'all', 'dashboard', 'dispositivos', 'dispositivos_edit',
@@ -1253,11 +1252,11 @@ app.post('/api/users', requirePermission('manage_users'), async (req, res) => {
     'movimentacoes', 'solicitacoes', 'solicitacoes_criar', 'termos', 'relatorios', 'configuracoes', 'manage_users',
   ];
 
-  const userRole = (role || 'operador').toLowerCase();
-  if (!VALID_ROLES.includes(userRole)) {
+  const userRole = role === undefined ? 'operador' : parseUserRole(role);
+  if (!userRole) {
     return res.status(400).json({
       success: false,
-      message: `Role inválida. Valores permitidos: ${VALID_ROLES.join(', ')}.`,
+      message: `Role inválida. Valores permitidos: ${USER_ROLES.join(', ')}.`,
     });
   }
 
@@ -1275,12 +1274,12 @@ app.post('/api/users', requirePermission('manage_users'), async (req, res) => {
     userPerms = ['dashboard', 'dispositivos', 'linhas', 'colaboradores', 'solicitacoes'];
   }
 
-  // Somente role admin pode criar contas com role admin ou permissions de admin.
-  const isCreatingAdmin = userRole === 'admin' || userPerms.includes('manage_users') || userPerms.includes('all');
-  if (isCreatingAdmin && requester?.role !== 'admin') {
+  // Perfis com acesso ampliado e permissões de gestão exigem administrador.
+  const needsAdmin = isPrivilegedUserRole(userRole) || userPerms.includes('manage_users') || userPerms.includes('all');
+  if (needsAdmin && requester?.role !== 'admin') {
     return res.status(403).json({
       success: false,
-      message: 'Apenas administradores podem criar contas com role admin ou permissões de gestão.',
+      message: 'Apenas administradores podem criar contas de Administrador ou Gestor, ou conceder permissões de gestão.',
     });
   }
 
@@ -1336,6 +1335,19 @@ app.put('/api/users/:id', requirePermission('manage_users'), async (req, res) =>
   const body = req.body || {};
   const { fullName, email, password, role, permissions, active } = body;
 
+  const nextRole = parseUserRole(role);
+  if (role !== undefined && !nextRole) {
+    return res.status(400).json({
+      success: false,
+      message: `Role inválida. Valores permitidos: ${USER_ROLES.join(', ')}.`,
+    });
+  }
+  const editorIsAdmin = (req as any).user?.role === 'admin';
+  // Um gestor de usuários delegado não pode assumir uma conta de acesso ampliado.
+  const canEditRole = (currentRole: string) =>
+    editorIsAdmin || (!isPrivilegedUserRole(currentRole) && !isPrivilegedUserRole(nextRole));
+  const privilegedRoleMessage = 'Apenas administradores podem editar contas de Administrador ou Gestor ou atribuir esses perfis.';
+
   const usernameProvided = Object.prototype.hasOwnProperty.call(body, 'username');
   const newUsername = usernameProvided ? String(body.username ?? '').trim() : undefined;
 
@@ -1363,6 +1375,9 @@ app.put('/api/users/:id', requirePermission('manage_users'), async (req, res) =>
         return res.status(404).json({ success: false, message: 'Usuário não encontrado.' });
       }
       const currentUser = currentRes.rows[0];
+      if (!canEditRole(currentUser.role)) {
+        return res.status(403).json({ success: false, message: privilegedRoleMessage });
+      }
 
       // Somente o Super Admin pode alterar o nome de login de um usuário.
       if (
@@ -1387,34 +1402,15 @@ app.put('/api/users/:id', requirePermission('manage_users'), async (req, res) =>
       }
 
       const passwordChanged = Boolean(password && String(password).trim());
-      const roleChanged = role !== undefined && role !== currentUser.role;
+      const roleChanged = nextRole !== undefined && nextRole !== currentUser.role;
       const activeChanged = active !== undefined && Boolean(active) !== Boolean(currentUser.active);
 
-      // Lista fixa de roles válidas.
-      const VALID_ROLES = ['admin', 'operador'];
       // Lista conhecida de permissions válidas.
       const VALID_PERMISSIONS = [
         'all', 'dashboard', 'dispositivos', 'dispositivos_edit',
         'linhas', 'linhas_edit', 'colaboradores', 'colaboradores_edit',
         'movimentacoes', 'solicitacoes', 'solicitacoes_criar', 'termos', 'relatorios', 'configuracoes', 'manage_users',
       ];
-
-      if (role !== undefined) {
-        const newRole = String(role).toLowerCase();
-        if (!VALID_ROLES.includes(newRole)) {
-          return res.status(400).json({
-            success: false,
-            message: `Role inválida. Valores permitidos: ${VALID_ROLES.join(', ')}.`,
-          });
-        }
-        // Somente admin pode alterar role de contas admin.
-        if (currentUser.role === 'admin' && newRole === 'admin' && (req as any).user?.role !== 'admin') {
-          return res.status(403).json({
-            success: false,
-            message: 'Apenas administradores podem definir o role admin em contas.',
-          });
-        }
-      }
 
       if (permissions !== undefined) {
         if (!Array.isArray(permissions)) {
@@ -1427,15 +1423,6 @@ app.put('/api/users/:id', requirePermission('manage_users'), async (req, res) =>
             message: `Permissão(ões) inválida(s): ${invalidPerms.join(', ')}.`,
           });
         }
-        // Somente admin pode atribuir permissions de admin a contas admin.
-        const targetIsAdmin = currentUser.role === 'admin';
-        const hasAdminPerms = permissions.includes('manage_users') || permissions.includes('all');
-        if (targetIsAdmin && hasAdminPerms && (req as any).user?.role !== 'admin') {
-          return res.status(403).json({
-            success: false,
-            message: 'Apenas administradores podem atribuir permissões de gestão a contas admin.',
-          });
-        }
       }
 
       if (passwordChanged) {
@@ -1443,20 +1430,13 @@ app.put('/api/users/:id', requirePermission('manage_users'), async (req, res) =>
         if (!pwCheck.ok) {
           return res.status(400).json({ success: false, message: pwCheck.message });
         }
-        // Somente admin pode alterar senha de contas admin.
-        if (currentUser.role === 'admin' && (req as any).user?.role !== 'admin') {
-          return res.status(403).json({
-            success: false,
-            message: 'Apenas administradores podem alterar a senha de contas admin.',
-          });
-        }
       }
 
       // Impede rebaixar ou desativar o último administrador ativo.
       const willCeaseToBeAdmin =
         currentUser.role === 'admin' &&
         currentUser.active === true &&
-        ((roleChanged && role !== 'admin') || (activeChanged && !active));
+        ((roleChanged && nextRole !== 'admin') || (activeChanged && !active));
       if (willCeaseToBeAdmin) {
         const remainingAdmins = await pool.query(
           "SELECT COUNT(*) as cnt FROM system_users WHERE role = 'admin' AND active = true AND id <> $1",
@@ -1485,7 +1465,7 @@ app.put('/api/users/:id', requirePermission('manage_users'), async (req, res) =>
       if (newUsername !== undefined) setField('username', newUsername);
       if (fullName !== undefined) setField('full_name', String(fullName).trim());
       if (email !== undefined) setField('email', String(email).trim() || null);
-      if (role !== undefined) setField('role', role);
+      if (nextRole !== undefined) setField('role', nextRole);
       if (permissions !== undefined) setField('permissions', permissions);
       if (active !== undefined) setField('active', active);
       if (passwordChanged) {
@@ -1526,6 +1506,9 @@ app.put('/api/users/:id', requirePermission('manage_users'), async (req, res) =>
   // Fallback
   const user = memoryStore.users.find(u => u.id === id);
   if (!user) return res.status(404).json({ success: false, message: 'Usuário não encontrado.' });
+  if (!canEditRole(user.role)) {
+    return res.status(403).json({ success: false, message: privilegedRoleMessage });
+  }
 
   // Somente o Super Admin pode alterar o nome de login de um usuário.
   if (
@@ -1547,33 +1530,15 @@ app.put('/api/users/:id', requirePermission('manage_users'), async (req, res) =>
   }
 
   const passwordChanged = Boolean(password && String(password).trim());
-  const roleChanged = role !== undefined && role !== user.role;
+  const roleChanged = nextRole !== undefined && nextRole !== user.role;
   const activeChanged = active !== undefined && Boolean(active) !== Boolean(user.active);
 
-  // Lista fixa de roles válidas.
-  const VALID_ROLES = ['admin', 'operador'];
   // Lista conhecida de permissions válidas.
   const VALID_PERMISSIONS = [
     'all', 'dashboard', 'dispositivos', 'dispositivos_edit',
     'linhas', 'linhas_edit', 'colaboradores', 'colaboradores_edit',
     'movimentacoes', 'solicitacoes', 'solicitacoes_criar', 'termos', 'relatorios', 'configuracoes', 'manage_users',
   ];
-
-  if (role !== undefined) {
-    const newRole = String(role).toLowerCase();
-    if (!VALID_ROLES.includes(newRole)) {
-      return res.status(400).json({
-        success: false,
-        message: `Role inválida. Valores permitidos: ${VALID_ROLES.join(', ')}.`,
-      });
-    }
-    if (user.role === 'admin' && newRole === 'admin' && (req as any).user?.role !== 'admin') {
-      return res.status(403).json({
-        success: false,
-        message: 'Apenas administradores podem definir o role admin em contas.',
-      });
-    }
-  }
 
   if (permissions !== undefined) {
     if (!Array.isArray(permissions)) {
@@ -1586,14 +1551,6 @@ app.put('/api/users/:id', requirePermission('manage_users'), async (req, res) =>
         message: `Permissão(ões) inválida(s): ${invalidPerms.join(', ')}.`,
       });
     }
-    const targetIsAdmin = user.role === 'admin';
-    const hasAdminPerms = permissions.includes('manage_users') || permissions.includes('all');
-    if (targetIsAdmin && hasAdminPerms && (req as any).user?.role !== 'admin') {
-      return res.status(403).json({
-        success: false,
-        message: 'Apenas administradores podem atribuir permissões de gestão a contas admin.',
-      });
-    }
   }
 
   if (passwordChanged) {
@@ -1603,19 +1560,13 @@ app.put('/api/users/:id', requirePermission('manage_users'), async (req, res) =>
         message: 'A senha deve ter no mínimo 12 caracteres.',
       });
     }
-    if (user.role === 'admin' && (req as any).user?.role !== 'admin') {
-      return res.status(403).json({
-        success: false,
-        message: 'Apenas administradores podem alterar a senha de contas admin.',
-      });
-    }
   }
 
   // Impede rebaixar ou desativar o último administrador ativo (fallback em memória).
   const willCeaseToBeAdminFallback =
     user.role === 'admin' &&
     user.active === true &&
-    ((roleChanged && role !== 'admin') || (activeChanged && !active));
+    ((roleChanged && nextRole !== 'admin') || (activeChanged && !active));
   if (willCeaseToBeAdminFallback) {
     const remainingAdmins = memoryStore.users.filter(
       u => u.id !== id && u.role === 'admin' && u.active === true
@@ -1634,7 +1585,7 @@ app.put('/api/users/:id', requirePermission('manage_users'), async (req, res) =>
 
   if (fullName !== undefined) user.fullName = String(fullName).trim();
   if (email !== undefined) user.email = String(email).trim();
-  if (role !== undefined) user.role = role;
+  if (nextRole !== undefined) user.role = nextRole;
   if (permissions !== undefined) user.permissions = permissions;
   if (active !== undefined) user.active = active;
   if (passwordChanged) user.passwordHash = await bcrypt.hash(String(password).trim(), 10);

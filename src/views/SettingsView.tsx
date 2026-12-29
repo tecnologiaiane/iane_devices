@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { dataService } from '../services/dataStorage';
 import { authService } from '../services/authService';
 import { apiClient } from '../services/apiClient';
+import { USER_ROLES, USER_ROLE_LABELS, isPrivilegedUserRole } from '../config/userRoles';
 import { User, UserRole, SystemUserFormData, CatalogItem, Catalogs, CatalogType } from '../types';
 import { todayISO } from '../utils/dates';
 import { formatDate, formatDateTime } from '../utils/formatters';
@@ -911,7 +912,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 										cellClassName: 'py-2.5 px-3 text-right space-x-1',
 										render: (u: any) => (
 											<>
-												<Button variant="ghost" size="sm" onClick={() => handleOpenEditUser(u)} disabled={!canManageUsers} className="p-1">
+												<Button variant="ghost" size="sm" onClick={() => handleOpenEditUser(u)} disabled={!canManageUsers || (!isAdmin && isPrivilegedUserRole(u.role))} className="p-1">
 													<Edit2 className="w-3 h-3" />
 												</Button>
 												<Button variant="ghost" size="sm" onClick={() => handleDeleteUser(u)} disabled={!canManageUsers} className="p-1 text-status-danger-fg hover:bg-status-danger-bg">
@@ -1223,12 +1224,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 								</div>
 								<div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
 									<div>
-										<label className="block text-[11px] font-medium text-text-muted mb-1.5">Papel *</label>
-										<select value={formRole} onChange={(e) => handleRoleChange(e.target.value as UserRole)} className="w-full h-10 text-xs field px-3 py-2" required>
-											<option value="admin">Administrador</option>
-											<option value="gestor">Gestor de Telefonia</option>
-											<option value="operador">Operador de TI/RH</option>
-											<option value="visualizador">Visualizador</option>
+										<label className="block text-[11px] font-medium text-text-muted mb-1.5" htmlFor="user-role">Papel *</label>
+										<select id="user-role" value={formRole} onChange={(e) => handleRoleChange(e.target.value as UserRole)} className="w-full h-10 text-xs field px-3 py-2" required>
+										{USER_ROLES.filter((role) => isAdmin || !isPrivilegedUserRole(role)).map((role) => (
+											<option key={role} value={role}>{USER_ROLE_LABELS[role]}</option>
+										))}
 										</select>
 									</div>
 									<div>
