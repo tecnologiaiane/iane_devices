@@ -126,7 +126,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({ currentUser }) => {
   const filterMenuRef = useRef<HTMLButtonElement>(null);
 
   const [isFilterMenuOpen, setIsFilterMenuOpen] = useState(false);
-  const [filterPosition, setFilterPosition] = useState<{ top: number; left: number } | null>(null);
+  const [filterPosition, setFilterPosition] = useState<{ top: number; left: number; maxHeight: number } | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const pageSizes = [10, 25, 50, 100];
@@ -171,7 +171,12 @@ export const RequestsView: React.FC<RequestsViewProps> = ({ currentUser }) => {
       return;
     }
     const rect = filterMenuRef.current.getBoundingClientRect();
-    setFilterPosition({ top: rect.bottom + 4, left: Math.max(4, Math.min(rect.left, window.innerWidth - 324)) });
+    const top = Math.max(4, Math.min(rect.bottom + 4, window.innerHeight - 440));
+    setFilterPosition({
+      top,
+      left: Math.max(0, Math.min(rect.left, window.innerWidth - 324)),
+      maxHeight: window.innerHeight - top - 8,
+    });
   }, [isFilterMenuOpen]);
 
   // Fecha o dropdown de filtros ao clicar fora ou pressionar Esc
@@ -240,7 +245,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({ currentUser }) => {
       cellClassName: 'whitespace-nowrap',
       render: (request) => (
         <>
-          <span className="font-code font-bold text-text-primary block">{request.id}</span>
+          <span title={request.id} className="font-code font-bold text-text-primary block max-w-36 truncate">{request.id}</span>
           <span className="text-[11px] font-code text-text-muted">{formatDateTime(request.createdAt)}</span>
         </>
       ),

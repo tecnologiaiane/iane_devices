@@ -10,7 +10,7 @@ interface FilterDropdownProps {
   onClose: () => void;
   onClear?: () => void;
   activeCount: number;
-  position?: { top: number; left: number } | null;
+  position?: { top: number; left: number; maxHeight?: number } | null;
   children: ReactNode;
 }
 
@@ -30,7 +30,12 @@ export const FilterDropdown: React.FC<FilterDropdownProps> = ({
       className={cn(
         'fixed z-50 mt-1 w-80 overflow-hidden radius-lg border border-border-subtle bg-surface-card shadow-xl',
       )}
-      style={{ top: position.top, left: position.left }}
+      style={{
+        top: position.top,
+        left: position.left,
+        maxHeight: position.maxHeight,
+        overflowY: position.maxHeight ? 'auto' : undefined,
+      }}
       // O painel é renderizado fora do botão âncora; sem isso, o mousedown nos
       // selects chega ao listener de "clique fora" da tela e fecha o dropdown
       // antes de registrar a seleção.
