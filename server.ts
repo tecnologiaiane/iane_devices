@@ -440,13 +440,14 @@ async function autoMigrateDatabase(client: pg.PoolClient) {
         UNIQUE (source_key, computer_id)
       );
     `);
-    // A tabela é criada pelo usuário de migração; o runtime pode usar outro papel.
-    // Consulta a identidade real da conexão e concede só leitura/cadastro de preventivas.
+    // Estas tabelas são criadas pela migração. Concede acesso ao papel real do runtime.
     if (pool) {
       const {rows} = await pool.query<{role: string}>('SELECT current_user AS role');
       const appRole = rows[0].role.replace(/"/g, '""');
       await client.query(`GRANT SELECT, INSERT ON TABLE public.computer_maintenances TO "${appRole}"`);
       await client.query(`GRANT SELECT, INSERT, UPDATE ON TABLE public.computer_remote_access TO "${appRole}"`);
+      await client.query(`GRANT SELECT, INSERT, UPDATE ON TABLE public.movement_requests TO "${appRole}"`);
+      await client.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.system_catalogs TO "${appRole}"`);
     }
     const requestDecisionColumns = [
       `ALTER TABLE movement_requests ADD COLUMN IF NOT EXISTS status VARCHAR(50)`,
