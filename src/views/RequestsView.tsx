@@ -1,149 +1,57 @@
 import { ScreenLoading } from '../components/ScreenLoading';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Catalogs, Collaborator, Device, PhoneLine, RequestRecord, RequestType, User } from '../types';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { RequestRecord, RequestType, User } from '../types';
+import { canCreateRequests, canReadRequests } from '../config/requestAccess';
+import { apiClient } from '../services/apiClient';
 import { dataService } from '../services/dataStorage';
 import { Modal } from '../components/Modal';
 import { StatusBadge } from '../components/StatusBadge';
 import { Button } from '../components/button';
 import { DataTable, type DataTableColumn } from '../components/DataTable';
 import { FilterDropdown, FilterField, FilterTrigger } from '../components/FilterDropdown';
-import { formatDate, formatDateTime, formatPhone, matchesPhoneSearch } from '../utils/formatters';
+import { formatDate, formatDateTime } from '../utils/formatters';
 import { toDateInputValue } from '../utils/dates';
 import { useToast } from '../components/ToastProvider';
 import {
-  AlertTriangle,
-  ArrowDownLeft,
-  ArrowLeftRight,
-  ArrowUpRight,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ClipboardList,
-  Info,
-  Package,
   Plus,
   Search,
-  Smartphone,
-  UserRound,
+  RefreshCw,
   Eye,
 } from 'lucide-react';
 
-type RequestFlow = 'entrega' | 'devolucao' | 'transferencia' | 'troca';
+type RequestFlow = 'devolucao' | 'transferencia' | 'troca';
 
 const FLOW_OPTIONS: { flow: RequestFlow; label: RequestType }[] = [
-  { flow: 'entrega', label: 'Entrega' },
   { flow: 'devolucao', label: 'Devolução' },
   { flow: 'transferencia', label: 'Transferência' },
-  { flow: 'troca', label: 'Troca de Aparelho' },
+  { flow: 'troca', label: 'Substituição' },
 ];
-
-const ACCESSORIES = [
-  'Carregador Original',
-  'Cabo USB-C / Lightning',
-  'Capa Protetora Anti-Impacto',
-  'Película de Vidro Aplicada',
-  'Chave Ejetora de Chip (SIM)',
-  'Embalagem / Caixa Original',
-  'Fone de Ouvido Corporativo',
-];
-
-function extractLineDdd(phoneNumber: string): string {
-  let digits = String(phoneNumber || '').replace(/\D/g, '');
-  if (digits.startsWith('0055')) digits = digits.slice(4);
-  else if (digits.startsWith('55') && digits.length > 11) digits = digits.slice(2);
-  digits = digits.replace(/^0+/, '');
-  return digits.length >= 10 ? digits.slice(0, 2) : '';
-}
 
 interface RequestsViewProps {
   currentUser: User;
 }
 
-interface SearchOption {
-  id: string;
-  label: string;
-  phone?: string;
+const summaryStatuses = [
+  ['Total de solicitações', null],
+  ['Pendentes de aprovação', 'Pendente de aprovação'],
+  ['Em andamento', 'Em andamento'],
+  ['Concluídas', 'Concluída'],
+  ['Recusadas', 'Recusada'],
+] as const;
+
+function requestCollaborator({ data }: RequestRecord): string {
+  return data.collaboratorName || data.originCollaboratorName || data.employeeName || '';
 }
 
-interface SearchableSelectProps {
-  value: string;
-  options: SearchOption[];
-  placeholder: string;
-  onChange: (value: string) => void;
+function requestEquipment({ data }: RequestRecord): string {
+  return [data.deviceTag || data.oldDeviceTag || data.imei, data.deviceName || data.oldDeviceName].filter(Boolean).join(' · ')
+    || (Array.isArray(data.devices) ? data.devices.map((device) => [device.assetTag, device.model].filter(Boolean).join(' · ')).join(', ') : '')
+    || data.lineNumber || '';
 }
-
-const SearchableSelect: React.FC<SearchableSelectProps> = ({ value, options, placeholder, onChange }) => {
-  const [query, setQuery] = useState('');
-  const [open, setOpen] = useState(false);
-  const rootRef = useRef<HTMLDivElement>(null);
-  const isEditingQueryRef = useRef(false);
-  const selected = options.find((option) => option.id === value);
-  const visibleOptions = options.filter((option) =>
-    option.label.toLocaleLowerCase('pt-BR').includes(query.toLocaleLowerCase('pt-BR')) ||
-    (option.phone ? matchesPhoneSearch(option.phone, query) : false)
-  );
-
-  useEffect(() => {
-    if (isEditingQueryRef.current) {
-      isEditingQueryRef.current = false;
-      return;
-    }
-    setQuery(selected?.label || '');
-  }, [selected?.id, selected?.label]);
-
-  useEffect(() => {
-    if (!open) return;
-    const closeOnOutsideClick = (event: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(event.target as Node)) setOpen(false);
-    };
-    document.addEventListener('mousedown', closeOnOutsideClick);
-    return () => document.removeEventListener('mousedown', closeOnOutsideClick);
-  }, [open]);
-
-  return (
-    <div className="relative" ref={rootRef}>
-      <input
-        type="text"
-        role="combobox"
-        aria-expanded={open}
-        aria-autocomplete="list"
-        value={query}
-        onFocus={() => setOpen(true)}
-        onChange={(event) => {
-          isEditingQueryRef.current = true;
-          setQuery(event.target.value);
-          onChange('');
-          setOpen(true);
-        }}
-        placeholder={placeholder}
-        className="w-full h-10 text-xs field px-3 py-2"
-      />
-      {open && (
-        <div role="listbox" className="absolute z-30 mt-1 max-h-56 w-full overflow-y-auto radius-lg border border-border-subtle bg-surface-card py-1 shadow-md">
-          {visibleOptions.length > 0 ? visibleOptions.map((option) => (
-            <button
-              type="button"
-              role="option"
-              aria-selected={option.id === value}
-              key={option.id}
-              onClick={() => {
-                isEditingQueryRef.current = false;
-                onChange(option.id);
-                setQuery(option.label);
-                setOpen(false);
-              }}
-              className={`block w-full px-3 py-2 text-left text-xs transition-colors hover:bg-surface-subtle ${option.id === value ? 'bg-surface-subtle font-semibold text-brand-navy-base' : 'text-text-primary'}`}
-            >
-              {option.label}
-            </button>
-          )) : (
-            <p className="px-3 py-2 text-[11px] text-text-muted">Nenhum resultado encontrado.</p>
-          )}
-        </div>
-      )}
-    </div>
-  );
-};
 
 function storedDeviceModel(data: Record<string, any>, nameKey: string, idKey: string): string {
   const device = data?.[idKey] ? dataService.getDevices().find((item) => item.id === data[idKey]) : undefined;
@@ -152,6 +60,14 @@ function storedDeviceModel(data: Record<string, any>, nameKey: string, idKey: st
 
 function getRequestDetails(request: RequestRecord): string[] {
   const data = request.data || {};
+  if (data.integration?.managed) {
+    return [
+      requestCollaborator(request), requestEquipment(request),
+      data.destinationCollaboratorName && `Colaborador de destino: ${data.destinationCollaboratorName}`,
+      data.reason && `Motivo: ${data.reason}`,
+      data.notes && `Observações: ${data.notes}`,
+    ].filter(Boolean);
+  }
   if (request.type === 'Entrega') {
     return [
       data.employeeName,
@@ -167,6 +83,7 @@ function getRequestDetails(request: RequestRecord): string[] {
       data.devices?.map((item: any) => `${item.assetTag} ${item.model}`.trim()).join(', ') || 'Nenhum aparelho',
       data.lines?.map((item: any) => item.phoneNumber).join(', ') || 'Nenhuma linha',
       data.plannedReturnDate && `Devolução prevista: ${data.plannedReturnDate}`,
+      data.reason,
     ].filter(Boolean);
   }
   if (request.type === 'Transferência') {
@@ -176,6 +93,7 @@ function getRequestDetails(request: RequestRecord): string[] {
       data.reason,
     ].filter(Boolean);
   }
+  if (request.type === 'Substituição') return [data.collaboratorName, `${data.oldDeviceTag || ''} ${data.oldDeviceName || ''}`.trim(), data.reason].filter(Boolean);
   return [
     data.collaboratorName,
     `${data.oldDeviceTag || ''} ${storedDeviceModel(data, 'oldDeviceName', 'oldDeviceId')} → ${data.newDeviceTag || ''} ${storedDeviceModel(data, 'newDeviceName', 'newDeviceId')}`.trim(),
@@ -185,35 +103,58 @@ function getRequestDetails(request: RequestRecord): string[] {
 
 export const RequestsView: React.FC<RequestsViewProps> = ({ currentUser }) => {
   const toast = useToast();
+  const readAllowed = canReadRequests(currentUser.role, currentUser.permissions);
+  const createAllowed = canCreateRequests(currentUser.permissions);
   const [isLoading, setIsLoading] = useState(true);
   const [requests, setRequests] = useState<RequestRecord[]>(() => dataService.getRequests());
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState('todos');
   const [statusFilter, setStatusFilter] = useState('todos');
+  const [collaboratorFilter, setCollaboratorFilter] = useState('todos');
+  const [equipmentFilter, setEquipmentFilter] = useState('todos');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [activeFlow, setActiveFlow] = useState<RequestFlow | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [loadError, setLoadError] = useState('');
-  const [selectedRequest, setSelectedRequest] = useState<RequestRecord | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selectedRequest = requests.find((request) => request.id === selectedId);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const refreshing = useRef(false);
+  const revision = useRef(0);
   const menuRef = useRef<HTMLDivElement>(null);
   const filterMenuRef = useRef<HTMLButtonElement>(null);
 
   const [isFilterMenuOpen, setIsFilterMenuOpen] = useState(false);
-  const [filterPosition, setFilterPosition] = useState<{ top: number; left: number } | null>(null);
+  const [filterPosition, setFilterPosition] = useState<{ top: number; left: number; maxHeight: number } | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const pageSizes = [10, 25, 50, 100];
 
+  const refresh = useCallback(async (requestId?: string) => {
+    if (refreshing.current) return;
+    const before = revision.current;
+    refreshing.current = true;
+    setIsRefreshing(true);
+    try {
+      const records = await dataService.refreshRequests(requestId);
+      if (revision.current === before) setRequests(records);
+      setLoadError('');
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : 'Não foi possível atualizar as solicitações.');
+    } finally {
+      refreshing.current = false;
+      setIsLoading(false);
+      setIsRefreshing(false);
+    }
+  }, []);
+
   useEffect(() => {
-    let mounted = true;
-    setIsLoading(true);
-    dataService.fetchRequests()
-      .then((records) => { if (mounted) setRequests(records); })
-      .catch(() => { if (mounted) setLoadError('Não foi possível carregar as solicitações.'); })
-      .finally(() => { if (mounted) setIsLoading(false); });
-    return () => { mounted = false; };
-  }, [currentUser.id]);
+    if (!readAllowed) return;
+    void refresh();
+    const interval = window.setInterval(() => void refresh(), 30_000);
+    return () => window.clearInterval(interval);
+  }, [readAllowed, refresh]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -230,7 +171,12 @@ export const RequestsView: React.FC<RequestsViewProps> = ({ currentUser }) => {
       return;
     }
     const rect = filterMenuRef.current.getBoundingClientRect();
-    setFilterPosition({ top: rect.bottom + 4, left: rect.left });
+    const top = Math.max(4, Math.min(rect.bottom + 4, window.innerHeight - 440));
+    setFilterPosition({
+      top,
+      left: Math.max(0, Math.min(rect.left, window.innerWidth - 324)),
+      maxHeight: window.innerHeight - top - 8,
+    });
   }, [isFilterMenuOpen]);
 
   // Fecha o dropdown de filtros ao clicar fora ou pressionar Esc
@@ -258,22 +204,37 @@ export const RequestsView: React.FC<RequestsViewProps> = ({ currentUser }) => {
       .filter((request) => {
         if (typeFilter !== 'todos' && request.type !== typeFilter) return false;
         if (statusFilter !== 'todos' && request.status !== statusFilter) return false;
+        if (collaboratorFilter !== 'todos' && requestCollaborator(request) !== collaboratorFilter) return false;
+        if (equipmentFilter !== 'todos' && requestEquipment(request) !== equipmentFilter) return false;
         const requestDate = toDateInputValue(request.createdAt);
         if (startDate && requestDate < startDate) return false;
         if (endDate && requestDate > endDate) return false;
         if (!query) return true;
-        return [request.type, request.requesterName, ...getRequestDetails(request)]
+        return [request.id, request.data.integration?.ticketId, request.type, request.requesterName, ...getRequestDetails(request)]
           .some((value) => String(value || '').toLocaleLowerCase('pt-BR').includes(query));
       })
-      .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
-  }, [requests, search, typeFilter, statusFilter, startDate, endDate]);
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  }, [requests, search, typeFilter, statusFilter, collaboratorFilter, equipmentFilter, startDate, endDate]);
 
   const totalPages = Math.ceil(visibleRequests.length / pageSize) || 1;
-  const paginatedRequests = visibleRequests.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+  const page = Math.min(currentPage, totalPages);
+  const paginatedRequests = visibleRequests.slice((page - 1) * pageSize, page * pageSize);
+  const activeFilters = [typeFilter !== 'todos', statusFilter !== 'todos', collaboratorFilter !== 'todos',
+    equipmentFilter !== 'todos', Boolean(startDate), Boolean(endDate)].filter(Boolean).length;
+
+  const filterOptions = useMemo(() => {
+    const options = (values: string[]) => [...new Set(values.filter(Boolean))]
+      .sort((a, b) => a.localeCompare(b, 'pt-BR')).map((value) => ({ label: value, value }));
+    return {
+      collaborators: options(requests.map(requestCollaborator)),
+      equipment: options(requests.map(requestEquipment)),
+    };
+  }, [requests]);
 
   const handleCreated = (request: RequestRecord) => {
-    setRequests((previous) => [request, ...previous.filter((item) => item.id !== request.id)]);
-    toast.success(`Solicitação ${request.id} registrada com sucesso.`);
+    revision.current += 1;
+    if (readAllowed) setRequests((previous) => [request, ...previous.filter((item) => item.id !== request.id)]);
+    toast.success(request.status === 'Aguardando integração' ? 'Solicitação registrada; aguardando envio ao sistema de chamados.' : `Solicitação ${request.id} registrada com sucesso.`);
     setActiveFlow(null);
   };
 
@@ -284,7 +245,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({ currentUser }) => {
       cellClassName: 'whitespace-nowrap',
       render: (request) => (
         <>
-          <span className="font-code font-bold text-text-primary block">{request.id}</span>
+          <span title={request.id} className="font-code font-bold text-text-primary block max-w-36 truncate">{request.id}</span>
           <span className="text-[11px] font-code text-text-muted">{formatDateTime(request.createdAt)}</span>
         </>
       ),
@@ -300,18 +261,44 @@ export const RequestsView: React.FC<RequestsViewProps> = ({ currentUser }) => {
       render: (request) => <span className="font-medium text-text-primary block">{request.requesterName}</span>,
     },
     {
-      key: 'details',
-      header: 'Detalhes',
-      cellClassName: 'max-w-[200px]',
-      render: (request) =>
-        getRequestDetails(request).map((detail, i) => (
-          <div key={i} className="text-text-muted truncate">{detail}</div>
-        )),
+      key: 'equipment',
+      header: 'Equipamento',
+      render: (request) => requestEquipment(request) || '—',
+    },
+    {
+      key: 'collaborator',
+      header: 'Colaborador',
+      render: (request) => requestCollaborator(request) || '—',
+    },
+    {
+      key: 'ticket',
+      header: 'Chamado',
+      render: (request) => request.data.integration?.ticketId ? '#' + request.data.integration.ticketId : '—',
     },
     {
       key: 'status',
       header: 'Status',
-      render: (request) => <StatusBadge status={request.status || 'Pendente de aprovação'} type="request" />,
+      render: (request) => (
+        <div className="space-y-1">
+          <StatusBadge status={request.status} type="request" />
+          {request.data.integration?.syncError && <div className="text-[11px] text-status-warning-fg">Sincronização pendente</div>}
+        </div>
+      ),
+    },
+    {
+      key: 'progress',
+      header: 'Checklist',
+      render: (request) => request.data.integration?.checklist
+        ? `${request.data.integration.checklist.completed}/${request.data.integration.checklist.total}` : '—',
+    },
+    {
+      key: 'updatedAt',
+      header: 'Última atualização',
+      cellClassName: 'whitespace-nowrap',
+      render: (request) => {
+        const updatedAt = request.data.integration?.updatedAt || request.decidedAt;
+        return updatedAt ? formatDateTime(updatedAt) : '—';
+      },
     },
     {
       key: 'actions',
@@ -320,7 +307,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({ currentUser }) => {
       cellClassName: 'text-right',
       render: (request) => (
         <button
-          onClick={() => setSelectedRequest(request)}
+          onClick={(event) => { event.stopPropagation(); setSelectedId(request.id); }}
           title="Ver solicitação"
           className="p-1.5 text-text-muted hover:text-brand-blue-action hover:bg-surface-subtle radius-base transition-colors"
         >
@@ -330,26 +317,44 @@ export const RequestsView: React.FC<RequestsViewProps> = ({ currentUser }) => {
     },
   ];
 
-  if (isLoading) return <ScreenLoading label="Carregando solicitações" />;
+  if (readAllowed && isLoading) return <ScreenLoading label="Carregando solicitações" />;
 
   return (
     <div className="space-y-5">
-      {loadError && <p role="alert" className="rounded-lg border border-status-danger-border bg-status-danger-bg p-3 text-xs text-status-danger-fg">{loadError}</p>}
+      {readAllowed && loadError && <p role="alert" className="rounded-lg border border-status-danger-border bg-status-danger-bg p-3 text-xs text-status-danger-fg">{loadError}</p>}
 
+      {readAllowed && (
+        <dl className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+          {summaryStatuses.map(([label, status]) => (
+            <div key={label} className="radius-lg border border-border-subtle bg-surface-card p-3">
+              <dt className="text-xs text-text-muted">{label}</dt>
+              <dd className="font-code text-lg font-semibold text-text-primary tabular-nums">
+                {status ? requests.filter((request) => request.status === status).length : requests.length}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      )}
       <div className="radius-lg border border-border-subtle bg-surface-card shadow-sm p-4 space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="relative flex-1 max-w-md">
+          {readAllowed && <div className="relative flex-1 max-w-md">
             <Search className="w-4 h-4 text-text-muted absolute left-3 top-2.5" />
             <input
               type="search"
               value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              placeholder="Buscar por tipo, solicitante, colaborador ou detalhes..."
+              onChange={(event) => { setSearch(event.target.value); setCurrentPage(1); }}
+              aria-label="Buscar solicitações"
+              placeholder="Buscar solicitações..."
               className="w-full h-9 pl-9 pr-3 text-xs field"
             />
-          </div>
-          <div className="relative shrink-0" ref={menuRef}>
-            <Button variant="primary" size="sm" onClick={() => setMenuOpen((open) => !open)} className="flex items-center gap-1.5">
+          </div>}
+          {readAllowed && (
+            <Button variant="secondary" size="sm" disabled={isRefreshing} onClick={() => void refresh()}>
+              <RefreshCw className="w-3.5 h-3.5" /> {isRefreshing ? 'Atualizando…' : 'Atualizar'}
+            </Button>
+          )}
+          {createAllowed && <div className="relative shrink-0" ref={menuRef}>
+            <Button variant="primary" size="sm" aria-haspopup="menu" aria-expanded={menuOpen} onClick={() => setMenuOpen((open) => !open)} className="flex items-center gap-1.5">
               <Plus className="w-3.5 h-3.5" /> Nova solicitação <ChevronDown className="w-3.5 h-3.5" />
             </Button>
             {menuOpen && (
@@ -367,13 +372,13 @@ export const RequestsView: React.FC<RequestsViewProps> = ({ currentUser }) => {
                 ))}
               </div>
             )}
-          </div>
+          </div>}
         </div>
 
-        <div className="flex items-center justify-between w-full pt-2 border-t border-border-subtle text-xs">
+        {readAllowed && <div className="flex items-center justify-between w-full pt-2 border-t border-border-subtle text-xs">
           <div className="flex items-center gap-1 text-text-muted">
             <span className="text-[11px]">Exibindo</span>
-            <span className="text-[11px] font-semibold text-text-primary tabular-nums">{Math.min(currentPage * pageSize, visibleRequests.length)}</span>
+            <span className="text-[11px] font-semibold text-text-primary tabular-nums">{Math.min(page * pageSize, visibleRequests.length)}</span>
             <span className="text-[11px]">de</span>
             <span className="text-[11px] font-semibold text-text-primary tabular-nums">{visibleRequests.length}</span>
             <span className="text-[11px]">solicitações</span>
@@ -383,27 +388,20 @@ export const RequestsView: React.FC<RequestsViewProps> = ({ currentUser }) => {
             <FilterTrigger
               ref={filterMenuRef}
               isOpen={isFilterMenuOpen}
-              activeCount={[
-                typeFilter !== 'todos',
-                statusFilter !== 'todos',
-                Boolean(startDate),
-                Boolean(endDate),
-              ].filter(Boolean).length}
+              activeCount={activeFilters}
               onToggle={() => setIsFilterMenuOpen((open) => !open)}
             />
             <FilterDropdown
               isOpen={isFilterMenuOpen}
               position={filterPosition}
-              activeCount={[
-                typeFilter !== 'todos',
-                statusFilter !== 'todos',
-                Boolean(startDate),
-                Boolean(endDate),
-              ].filter(Boolean).length}
+              activeCount={activeFilters}
               onClose={() => setIsFilterMenuOpen(false)}
               onClear={() => {
                 setTypeFilter('todos');
                 setStatusFilter('todos');
+                setCollaboratorFilter('todos');
+                setEquipmentFilter('todos');
+                setCurrentPage(1);
                 setStartDate('');
                 setEndDate('');
               }}
@@ -411,30 +409,44 @@ export const RequestsView: React.FC<RequestsViewProps> = ({ currentUser }) => {
               <FilterField
                 label="Tipo"
                 value={typeFilter}
-                onChange={setTypeFilter}
+                onChange={(value) => { setTypeFilter(value); setCurrentPage(1); }}
                 options={[
                   { label: 'Entrega', value: 'Entrega' },
                   { label: 'Devolução', value: 'Devolução' },
                   { label: 'Transferência', value: 'Transferência' },
-                  { label: 'Troca de Aparelho', value: 'Troca' },
+                  { label: 'Troca de Aparelho (histórico)', value: 'Troca de Aparelho' },
+                  { label: 'Substituição', value: 'Substituição' },
                 ]}
               />
               <FilterField
                 label="Status"
                 value={statusFilter}
-                onChange={setStatusFilter}
+                onChange={(value) => { setStatusFilter(value); setCurrentPage(1); }}
                 options={[
                   { label: 'Pendente de aprovação', value: 'Pendente de aprovação' },
                   { label: 'Aprovada', value: 'Aprovada' },
                   { label: 'Recusada', value: 'Recusada' },
+                  ...['Aguardando integração','Em andamento','Aguardando','Aguardando finalização','Concluída','Cancelada'].map(value => ({label:value,value})),
                 ]}
+              />
+              <FilterField
+                label="Colaborador"
+                value={collaboratorFilter}
+                onChange={(value) => { setCollaboratorFilter(value); setCurrentPage(1); }}
+                options={filterOptions.collaborators}
+              />
+              <FilterField
+                label="Equipamento"
+                value={equipmentFilter}
+                onChange={(value) => { setEquipmentFilter(value); setCurrentPage(1); }}
+                options={filterOptions.equipment}
               />
               <div className="space-y-1">
                 <label className="block text-[10px] font-semibold uppercase tracking-wider text-text-muted">De</label>
                 <input
                   type="date"
                   value={startDate}
-                  onChange={(e) => setStartDate(e.target.value)}
+                  onChange={(e) => { setStartDate(e.target.value); setCurrentPage(1); }}
                   className="w-full h-9 text-xs field px-2.5 py-1.5 font-code"
                 />
               </div>
@@ -443,7 +455,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({ currentUser }) => {
                 <input
                   type="date"
                   value={endDate}
-                  onChange={(e) => setEndDate(e.target.value)}
+                  onChange={(e) => { setEndDate(e.target.value); setCurrentPage(1); }}
                   className="w-full h-9 text-xs field px-2.5 py-1.5 font-code"
                 />
               </div>
@@ -464,16 +476,15 @@ export const RequestsView: React.FC<RequestsViewProps> = ({ currentUser }) => {
               </select>
             </div>
           </div>
-        </div>
+        </div>}
       </div>
 
-      {/* Main Table */}
-      <DataTable
+      {readAllowed && <DataTable
         caption="Lista de solicitações"
         columns={columns}
         rows={paginatedRequests}
         rowKey={(request) => request.id}
-        onRowClick={setSelectedRequest}
+        onRowClick={(request) => setSelectedId(request.id)}
         empty={
           <div className="p-10 text-center text-text-muted">
             <ClipboardList className="w-10 h-10 text-border-strong mx-auto mb-2" />
@@ -481,20 +492,20 @@ export const RequestsView: React.FC<RequestsViewProps> = ({ currentUser }) => {
             <p className="text-[11px] text-text-muted mt-1">Nenhuma solicitação atende aos filtros atuais.</p>
           </div>
         }
-      />
+      />}
 
-      {totalPages > 1 && (
+      {readAllowed && totalPages > 1 && (
         <div className="flex items-center justify-between gap-3 px-4 py-3">
           <div className="flex items-center gap-2 text-[11px] text-text-muted">
-            <span>Página {currentPage} de {totalPages}</span>
+            <span>Página {page} de {totalPages}</span>
           </div>
 
           <div className="flex items-center gap-1">
             <Button
               variant="ghost"
               size="sm"
-              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-              disabled={currentPage === 1}
+              onClick={() => setCurrentPage((p) => Math.max(1, Math.min(p, totalPages) - 1))}
+              disabled={page === 1}
               className="flex items-center gap-1"
             >
               <ChevronLeft className="w-3.5 h-3.5" />
@@ -504,7 +515,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({ currentUser }) => {
               variant="ghost"
               size="sm"
               onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-              disabled={currentPage === totalPages}
+              disabled={page === totalPages}
               className="flex items-center gap-1"
             >
               <ChevronRight className="w-3.5 h-3.5" />
@@ -513,52 +524,16 @@ export const RequestsView: React.FC<RequestsViewProps> = ({ currentUser }) => {
         </div>
       )}
 
-      {selectedRequest && (
-        <Modal
-          isOpen
-          onClose={() => setSelectedRequest(null)}
-          title={`Solicitação: ${selectedRequest.id}`}
-          subtitle={`${selectedRequest.type} · ${selectedRequest.requesterName}`}
-          maxWidth="lg"
-        >
-          <div className="space-y-4">
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 p-4 bg-surface-subtle radius-base text-[11px]">
-              <div>
-                <span className="text-text-muted block">Tipo</span>
-                <span className="font-medium text-text-primary">{selectedRequest.type}</span>
-              </div>
-              <div>
-                <span className="text-text-muted block">Status</span>
-                <StatusBadge status={selectedRequest.status || 'Pendente de aprovação'} type="request" />
-              </div>
-              <div>
-                <span className="text-text-muted block">Data</span>
-                <span className="font-code text-text-primary">{formatDateTime(selectedRequest.createdAt)}</span>
-              </div>
-              <div>
-                <span className="text-text-muted block">Solicitante</span>
-                <span className="font-medium text-text-primary">{selectedRequest.requesterName}</span>
-              </div>
-              <div>
-                <span className="text-text-muted block">Código</span>
-                <span className="font-code text-text-primary">{selectedRequest.id}</span>
-              </div>
-            </div>
-
-            <div className="p-3 radius-base border border-border-subtle bg-surface-card">
-              <span className="text-[11px] font-medium text-text-muted block mb-1">Detalhes</span>
-              {getRequestDetails(selectedRequest).map((detail, i) => (
-                <div key={i} className="text-[11px] text-text-muted">{detail}</div>
-              ))}
-            </div>
-
-            <div className="flex justify-end pt-2 border-t border-border-subtle">
-              <Button variant="ghost" size="sm" onClick={() => setSelectedRequest(null)}>
-                Fechar
-              </Button>
-            </div>
-          </div>
-        </Modal>
+      {activeFlow && createAllowed && (
+        <IntegratedRequestForm flow={activeFlow} onClose={() => setActiveFlow(null)} onCreated={handleCreated} />
+      )}
+      {readAllowed && selectedRequest && (
+        <RequestDetailsModal
+          request={selectedRequest}
+          onClose={() => setSelectedId(null)}
+          onRefresh={selectedRequest.data.integration?.managed ? () => void refresh(selectedRequest.id) : undefined}
+          isRefreshing={isRefreshing}
+        />
       )}
     </div>
   );
@@ -567,11 +542,15 @@ export const RequestsView: React.FC<RequestsViewProps> = ({ currentUser }) => {
 interface RequestDetailsModalProps {
   request: RequestRecord;
   onClose: () => void;
+  onRefresh?: () => void;
+  isRefreshing?: boolean;
 }
 
 export const RequestDetailsModal: React.FC<RequestDetailsModalProps> = ({
   request,
   onClose,
+  onRefresh,
+  isRefreshing,
 }) => {
   return (
     <Modal
@@ -611,7 +590,198 @@ export const RequestDetailsModal: React.FC<RequestDetailsModalProps> = ({
             <div key={i} className="text-[11px] text-text-muted">{detail}</div>
           ))}
         </div>
+        <RequestProgress request={request} />
+        {onRefresh && (
+          <Button variant="secondary" size="sm" onClick={onRefresh} disabled={isRefreshing}>
+            <RefreshCw className="w-3.5 h-3.5" /> Tentar sincronizar
+          </Button>
+        )}
       </div>
     </Modal>
   )
 };
+
+function RequestProgress({ request }: { request: RequestRecord }) {
+  const integration = request.data?.integration;
+  if (!integration?.managed) {
+    return request.rejectionReason && <p className="text-xs text-status-danger-fg">Motivo da recusa: {request.rejectionReason}</p>;
+  }
+  const total = integration.checklist?.total ?? 0;
+  const done = integration.checklist?.completed ?? 0;
+  return (
+    <div className="p-3 radius-base border border-border-subtle bg-surface-card space-y-2 text-xs">
+      <div className="flex justify-between gap-2">
+        <strong>{integration.ticketId ? 'Chamado #' + integration.ticketId : 'Chamado aguardando criação'}</strong>
+        {integration.ticketUrl && (
+          <a href={integration.ticketUrl} target="_blank" rel="noopener noreferrer" className="text-brand-blue-action underline">
+            Abrir chamado
+          </a>
+        )}
+      </div>
+      {total > 0 && <>
+        <span>{done}/{total} itens do checklist</span>
+        <progress className="w-full h-2 accent-brand-blue-action" aria-label="Progresso do checklist" value={done} max={total} />
+      </>}
+      {integration.updatedAt && <p className="text-text-muted">Atualizado em {formatDateTime(integration.updatedAt)}</p>}
+      {integration.completionObservedAt && <p className="text-text-muted">Conclusão observada em {formatDateTime(integration.completionObservedAt)}</p>}
+      {integration.syncError && <p role="status" className="text-status-warning-fg">Sincronização pendente. {integration.syncError}</p>}
+      {request.rejectionReason && <p className="text-status-danger-fg">Motivo da recusa: {request.rejectionReason}</p>}
+      {integration.history?.length > 0 && (
+        <div className="border-t border-border-subtle pt-2 space-y-1">
+          <strong>Histórico de acompanhamento</strong>
+          <ul>
+            {[...integration.history].reverse().map((item, index) => (
+              <li key={`${item.updatedAt}-${index}`} className="text-text-muted">
+                {formatDateTime(item.updatedAt)} · {item.status}
+                {item.checklist && ` · ${item.checklist.completed}/${item.checklist.total} itens`}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
+type OptionData = {
+  collaborators: { id: string; fullName: string; department: string; active: boolean }[];
+  devices: { id: string; assetTag: string; brand: string; model: string; imei?: string; currentCollaboratorId: string }[];
+};
+
+function IntegratedRequestForm({ flow, onClose, onCreated }: {
+  flow: RequestFlow;
+  onClose: () => void;
+  onCreated: (request: RequestRecord) => void;
+}) {
+  const type = FLOW_OPTIONS.find((option) => option.flow === flow)!.label;
+  const fields = useId();
+  const [requestKey] = useState(() =>
+    Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join(''),
+  );
+  const [options, setOptions] = useState<OptionData>();
+  const [loading, setLoading] = useState(true);
+  const [collaboratorId, setCollaborator] = useState('');
+  const [deviceId, setDevice] = useState('');
+  const [destinationCollaboratorId, setDestination] = useState('');
+  const [reason, setReason] = useState('');
+  const [notes, setNotes] = useState('');
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    let mounted = true;
+    apiClient.get<OptionData>('/api/requests/options')
+      .then((response) => {
+        if (!mounted) return;
+        if (response.success && response.data) setOptions(response.data);
+        else setError(response.message || 'Não foi possível carregar os equipamentos.');
+      })
+      .catch(() => { if (mounted) setError('Não foi possível carregar os equipamentos.'); })
+      .finally(() => { if (mounted) setLoading(false); });
+    return () => { mounted = false; };
+  }, []);
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    if (saving) return;
+    setSaving(true);
+    setError('');
+    try {
+      const result = await dataService.createRequest(
+        type, { collaboratorId, deviceId, destinationCollaboratorId, reason, notes }, requestKey,
+      );
+      if (result.success && result.request) onCreated(result.request);
+      else setError(result.message);
+    } catch {
+      setError('Não foi possível enviar. Tente novamente.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const devices = options?.devices.filter((device) => device.currentCollaboratorId === collaboratorId) ?? [];
+  const owners = new Set(options?.devices.map((device) => device.currentCollaboratorId));
+  const collaborators = options?.collaborators.filter((collaborator) => owners.has(collaborator.id)) ?? [];
+  const destinations = options?.collaborators.filter((collaborator) => collaborator.active && collaborator.id !== collaboratorId) ?? [];
+
+  return (
+    <Modal isOpen onClose={() => { if (!saving) onClose(); }} title={type} subtitle="Aprovação pelo sistema de chamados" maxWidth="lg">
+      {loading && <ScreenLoading label="Carregando equipamentos" />}
+      {error && <p role="alert" className="mb-3 text-xs text-status-danger-fg">{error}</p>}
+      {!loading && options && (
+        <form onSubmit={submit} className="space-y-4 text-xs">
+          <div className="space-y-1">
+            <label htmlFor={fields + '-owner'}>Colaborador responsável</label>
+            <select
+              id={fields + '-owner'}
+              required
+              value={collaboratorId}
+              onChange={(event) => {
+                setCollaborator(event.target.value);
+                setDevice('');
+                setDestination('');
+              }}
+              className="field w-full h-9"
+            >
+              <option value="">Selecionar colaborador</option>
+              {collaborators.map((collaborator) => (
+                <option key={collaborator.id} value={collaborator.id}>{collaborator.fullName} · {collaborator.department}</option>
+              ))}
+            </select>
+          </div>
+          <div className="space-y-1">
+            <label htmlFor={fields + '-device'}>Equipamento</label>
+            <select
+              id={fields + '-device'}
+              required
+              disabled={!collaboratorId}
+              value={deviceId}
+              onChange={(event) => setDevice(event.target.value)}
+              className="field w-full h-9"
+            >
+              <option value="">Selecionar equipamento</option>
+              {devices.map((device) => (
+                <option key={device.id} value={device.id}>
+                  {device.assetTag || device.imei || device.id} · {device.brand} {device.model}
+                </option>
+              ))}
+            </select>
+          </div>
+          {flow === 'transferencia' && (
+            <div className="space-y-1">
+              <label htmlFor={fields + '-destination'}>Novo responsável</label>
+              <select
+                id={fields + '-destination'}
+                required
+                disabled={!collaboratorId}
+                value={destinationCollaboratorId}
+                onChange={(event) => setDestination(event.target.value)}
+                className="field w-full h-9"
+              >
+                <option value="">Selecionar colaborador</option>
+                {destinations.map((collaborator) => (
+                  <option key={collaborator.id} value={collaborator.id}>{collaborator.fullName} · {collaborator.department}</option>
+                ))}
+              </select>
+            </div>
+          )}
+          <label className="block space-y-1">
+            <span>Motivo</span>
+            <textarea required minLength={5} maxLength={1500} value={reason} onChange={(event) => setReason(event.target.value)} rows={3} className="field w-full p-2" />
+          </label>
+          <label className="block space-y-1">
+            <span>Observações</span>
+            <textarea maxLength={1500} value={notes} onChange={(event) => setNotes(event.target.value)} rows={2} className="field w-full p-2" />
+          </label>
+          {flow === 'troca' && <p className="text-text-muted">O equipamento substituto será definido pela TI.</p>}
+          <div className="flex justify-end gap-2 border-t border-border-subtle pt-3">
+            <Button type="button" variant="ghost" onClick={onClose} disabled={saving}>Cancelar</Button>
+            <Button type="submit" variant="primary" disabled={saving || !collaboratorId || !deviceId}>
+              {saving ? 'Enviando…' : 'Enviar solicitação'}
+            </Button>
+          </div>
+        </form>
+      )}
+    </Modal>
+  );
+}

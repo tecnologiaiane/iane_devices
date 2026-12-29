@@ -8,7 +8,7 @@ import { dataService } from './services/dataStorage';
 import { authService } from './services/authService';
 import { apiClient } from './services/apiClient';
 import { LoginView } from './views/LoginView';
-import { canAccessRequests } from './config/requestAccess';
+import { canCreateRequests, canReadRequests, canDecideLegacyRequests, isLegacyRequest } from './config/requestAccess';
 import { Menu } from 'lucide-react';
 
 // Views e modais são carregados sob demanda (React.lazy): o bundle inicial fica
@@ -150,7 +150,8 @@ export default function App() {
   const [refreshKey, setRefreshKey] = useState(0);
   const [loadedScreen, setLoadedScreen] = useState('');
   const screenKey = currentUser ? currentUser.id + '/' + activeTab + '/' + location.key : '';
-  const isScreenLoading = activeTab !== 'computadores' && loadedScreen !== screenKey;
+  const usesSharedScreenCache = activeTab !== 'computadores' && activeTab !== 'solicitacoes';
+  const isScreenLoading = usesSharedScreenCache && loadedScreen !== screenKey;
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
 
   const handleToggleSidebarCollapse = () => {
@@ -230,7 +231,7 @@ export default function App() {
 
   // Aguarda os dados oficiais antes de montar cada tela que usa o cache compartilhado.
   React.useEffect(() => {
-    if (!currentUser || activeTab === 'computadores') return;
+    if (!currentUser || normalizedPath === '/login' || !usesSharedScreenCache) return;
     let active = true;
     const load = async () => {
       try {
@@ -246,7 +247,7 @@ export default function App() {
     };
     void load();
     return () => { active = false; };
-  }, [currentUser, activeTab, screenKey]);
+  }, [currentUser, normalizedPath, screenKey, usesSharedScreenCache]);
 
   // Rotas protegidas: sem sessão, manda para /login guardando o caminho de origem
   React.useEffect(() => {
@@ -280,7 +281,7 @@ export default function App() {
     if (currentUser && activeTab !== 'dashboard') {
       const perms = currentUser.permissions || [];
       const hasPerm = activeTab === 'solicitacoes'
-        ? canAccessRequests(currentUser.role)
+        ? (canReadRequests(currentUser.role, currentUser.permissions) || canCreateRequests(currentUser.permissions))
         : currentUser.role === 'admin' || perms.includes('all') || perms.includes(activeTab === 'computadores' ? 'dispositivos' : activeTab);
       if (!hasPerm) {
         navigate(tabToPath.dashboard, { replace: true });
@@ -293,6 +294,7 @@ export default function App() {
   const [movementPreselectDeviceId, setMovementPreselectDeviceId] = useState<string | undefined>();
   const [movementPreselectCollaboratorId, setMovementPreselectCollaboratorId] = useState<string | undefined>();
   const [movementDefaultFlow, setMovementDefaultFlow] = useState<'entrega' | 'devolucao' | 'transferencia' | 'troca'>('entrega');
+
   const [movementApprovalRequest, setMovementApprovalRequest] = useState<RequestRecord | null>(null);
 
   const [isDeviceModalOpen, setIsDeviceModalOpen] = useState(false);
@@ -326,6 +328,7 @@ export default function App() {
   };
 
   const handleApproveRequest = (request: RequestRecord) => {
+    if (!canDecideLegacyRequests(currentUser?.role) || !isLegacyRequest(request) || request.status !== 'Pendente de aprovação') return;
     const flowByType = {
       Entrega: 'entrega',
       Devolução: 'devolucao',
@@ -509,13 +512,13 @@ export default function App() {
             <MovementsView
               key={refreshKey}
               onOpenMovementModal={(flow) => handleOpenMovementModal(undefined, flow || 'entrega')}
+              onApproveRequest={handleApproveRequest}
               onViewTerm={handleViewTerm}
               currentUser={currentUser}
-              onApproveRequest={handleApproveRequest}
             />
           )}
 
-          {activeTab === 'solicitacoes' && canAccessRequests(currentUser.role) && (
+          {activeTab === 'solicitacoes' && (canReadRequests(currentUser.role, currentUser.permissions) || canCreateRequests(currentUser.permissions)) && (
             <RequestsView currentUser={currentUser} />
           )}
 

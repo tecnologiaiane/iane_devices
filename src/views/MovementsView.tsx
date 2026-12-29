@@ -22,7 +22,7 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import { OfficialFlowType } from '../components/modals/MovementModal';
-import { canAccessRequests, canApproveRequests } from '../config/requestAccess';
+import { canReadRequests, canDecideLegacyRequests, isLegacyRequest } from '../config/requestAccess';
 import { Modal } from '../components/Modal';
 import { Button } from '../components/button';
 import { Badge } from '../components/badge';
@@ -74,23 +74,19 @@ export const MovementsView: React.FC<MovementsViewProps> = ({
   const [detailMovement, setDetailMovement] = useState<Movement | null>(null);
   const [isMovementMenuOpen, setIsMovementMenuOpen] = useState(false);
   const [allRequests, setAllRequests] = useState<RequestRecord[]>([]);
-  const [pendingRequests, setPendingRequests] = useState<RequestRecord[]>([]);
   const [requestToView, setRequestToView] = useState<RequestRecord | null>(null);
   const [requestToReject, setRequestToReject] = useState<RequestRecord | null>(null);
   const [rejectionReason, setRejectionReason] = useState('');
-  const [requestError, setRequestError] = useState('');
   const [isRejecting, setIsRejecting] = useState(false);
-  const canApprove = canApproveRequests(currentUser.role);
+  const canApprove = canDecideLegacyRequests(currentUser.role);
 
+  const pendingRequests = allRequests.filter((request) => isLegacyRequest(request) && request.status === 'Pendente de aprovação');
   useEffect(() => {
-    if (!canAccessRequests(currentUser.role)) return;
-    dataService.fetchRequests().then((requests) => {
-      setAllRequests(requests);
-      if (canApprove) {
-        setPendingRequests(requests.filter((request) => (request.status || 'Pendente de aprovação') === 'Pendente de aprovação'));
-      }
-    });
-  }, [canApprove, currentUser.role]);
+    if (!canReadRequests(currentUser.role, currentUser.permissions)) return;
+    let active = true;
+    void dataService.fetchRequests().then((requests) => { if (active) setAllRequests(requests); });
+    return () => { active = false; };
+  }, [currentUser]);
 
   useEffect(() => {
     if (!isFilterMenuOpen || !filterMenuRef.current) {
@@ -123,7 +119,6 @@ export const MovementsView: React.FC<MovementsViewProps> = ({
   const confirmRejection = async () => {
     if (!requestToReject || isRejecting) return;
     setIsRejecting(true);
-    setRequestError('');
     const result = await dataService.rejectRequest(requestToReject.id, rejectionReason);
     setIsRejecting(false);
     if (!result.success) {
@@ -131,7 +126,8 @@ export const MovementsView: React.FC<MovementsViewProps> = ({
       return;
     }
     toast.success(`Solicitação de ${requestToReject.requesterName} recusada.`);
-    setPendingRequests((requests) => requests.filter((request) => request.id !== requestToReject.id));
+    const decided = result.request;
+    if (decided) setAllRequests((requests) => requests.map((request) => request.id === decided.id ? decided : request));
     setRequestToReject(null);
     setRejectionReason('');
   };
@@ -249,7 +245,7 @@ export const MovementsView: React.FC<MovementsViewProps> = ({
           </button>
           <button
             title="Recusar"
-            onClick={() => { setRequestError(''); setRejectionReason(''); setRequestToReject(req); }}
+            onClick={() => { setRejectionReason(''); setRequestToReject(req); }}
             className="ml-1 inline-flex items-center gap-1 px-2 py-1 radius-base text-status-danger-fg hover:bg-status-danger-bg transition-colors"
           >
             Recusar
@@ -375,7 +371,7 @@ export const MovementsView: React.FC<MovementsViewProps> = ({
         <section className="radius-lg border border-border-subtle bg-surface-card shadow-sm overflow-hidden">
           <div className="flex items-center justify-between gap-3 border-b border-border-subtle px-4 py-3">
             <div className="flex items-center gap-2">
-              <h2 className="text-sm font-semibold text-text-primary">Solicitações pendentes</h2>
+              <h2 className="text-sm font-semibold text-text-primary">Solicitações legadas pendentes</h2>
               <Badge variant="warning" size="sm" showDot className="text-[11px]">
                 {pendingRequests.length}
               </Badge>
@@ -383,13 +379,13 @@ export const MovementsView: React.FC<MovementsViewProps> = ({
           </div>
           {pendingRequests.length > 0 ? (
             <DataTable
-              caption="Solicitações pendentes de aprovação"
+              caption="Solicitações legadas pendentes de aprovação"
               columns={pendingColumns}
               rows={pendingRequests}
               rowKey={(req) => req.id}
               bordered={false}
             />
-          ) : <p className="px-4 py-5 text-center text-[11px] text-text-muted">Não há solicitações pendentes.</p>}
+          ) : <p className="px-4 py-5 text-center text-[11px] text-text-muted">Não há solicitações legadas pendentes.</p>}
         </section>
       )}
 
@@ -700,7 +696,6 @@ export const MovementsView: React.FC<MovementsViewProps> = ({
       {requestToReject && (
         <Modal isOpen onClose={() => { if (!isRejecting) setRequestToReject(null); }} title="Recusar solicitação" subtitle={`${requestToReject.type} · ${requestToReject.requesterName}`} maxWidth="md">
           <div className="space-y-4">
-            {requestError && <p role="alert" className="rounded-lg border border-status-danger-border bg-status-danger-bg p-3 text-xs text-status-danger-fg">{requestError}</p>}
             <label className="block text-[11px] font-medium text-text-muted">
               Motivo da recusa (opcional)
               <textarea value={rejectionReason} onChange={(event) => setRejectionReason(event.target.value)} rows={3} className="mt-1 w-full field px-3 py-2" />

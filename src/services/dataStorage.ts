@@ -24,7 +24,7 @@ import { authService } from './authService';
 import { todayISO, nowLocalDateTime } from '../utils/dates';
 import { DEPARTMENTS, SECTORS } from '../utils/collaborators';
 import { INITIAL_ACCESSORIES, INITIAL_DEVICE_STATUSES, INITIAL_LINE_STATUSES } from '../utils/assetCatalogs';
-import { canAccessRequests, canApproveRequests, canViewAllRequests } from '../config/requestAccess';
+import { canReadRequests, canViewAllRequests, canDecideLegacyRequests, isLegacyRequest } from '../config/requestAccess';
 import { encryptSensitiveFields, decryptSensitiveFields } from '../utils/encryptedFields';
 
 const STORAGE_KEYS = {
@@ -478,7 +478,7 @@ class DataStorageService {
 
   public getRequests(): RequestRecord[] {
     const user = authService.getCurrentUser();
-    if (!user || !canAccessRequests(user.role)) return [];
+    if (!user || !canReadRequests(user.role, user.permissions)) return [];
     const cached = this.get<RequestRecord[]>(STORAGE_KEYS.REQUESTS, []);
     const requests = cached.map((request) => ({
       ...request,
@@ -501,11 +501,20 @@ class DataStorageService {
     return this.getRequests();
   }
 
+  public async refreshRequests(requestId?: string): Promise<RequestRecord[]> {
+    const response = await apiClient.post<RequestRecord[]>('/api/requests/sync', { requestId });
+    if (!response.success || !Array.isArray(response.data)) {
+      throw new Error(response.message || response.error || 'Não foi possível atualizar as solicitações.');
+    }
+    this.set(STORAGE_KEYS.REQUESTS, response.data);
+    return this.getRequests();
+  }
+
   public async createRequest(
     type: RequestType,
-    data: Record<string, any>
+    data: Record<string, any>, requestKey?: string
   ): Promise<{ success: boolean; message: string; request?: RequestRecord }> {
-    const res = await apiClient.post<RequestRecord>('/api/requests', { type, data });
+    const res = await apiClient.post<RequestRecord>('/api/requests', { type, data, requestKey });
     if (!res.success || !res.data) {
       return { success: false, message: res.message || res.error || 'Não foi possível registrar a solicitação.' };
     }
@@ -519,7 +528,7 @@ class DataStorageService {
     reason?: string
   ): Promise<{ success: boolean; message: string; request?: RequestRecord }> {
     const user = authService.getCurrentUser();
-    if (!user || !canApproveRequests(user.role)) {
+    if (!user || !canDecideLegacyRequests(user.role)) {
       return { success: false, message: 'Somente Super Admin ou Administrador pode recusar solicitações.' };
     }
     const response = await apiClient.post<RequestRecord>(
@@ -541,11 +550,12 @@ class DataStorageService {
     params: Record<string, any>
   ): Promise<{ success: boolean; message: string; request?: RequestRecord; movements?: Movement[] }> {
     const user = authService.getCurrentUser();
-    if (!user || !canApproveRequests(user.role)) {
+    if (!user || !canDecideLegacyRequests(user.role)) {
       return { success: false, message: 'Somente Super Admin ou Administrador pode aprovar solicitações.' };
     }
     const cachedRequest = this.get<RequestRecord[]>(STORAGE_KEYS.REQUESTS, []).find((item) => item.id === requestId);
     if (!cachedRequest) return { success: false, message: 'Solicitação não encontrada. Atualize a tela e tente novamente.' };
+    if (!isLegacyRequest(cachedRequest)) return { success: false, message: 'As decisões são realizadas no sistema de chamados.' };
     if ((cachedRequest.status || 'Pendente de aprovação') !== 'Pendente de aprovação') {
       return { success: false, message: 'Esta solicitação já foi decidida e não pode ser aprovada novamente.' };
     }

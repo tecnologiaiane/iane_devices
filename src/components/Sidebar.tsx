@@ -34,7 +34,7 @@ export type NavTab =
 	| 'configuracoes'
 
 import { User as UserType } from '../types'
-import { canAccessRequests } from '../config/requestAccess'
+import { canCreateRequests, canReadRequests } from '../config/requestAccess'
 import { Button } from './button'
 import { cn } from '../lib/utils'
 
@@ -178,7 +178,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
 	const permittedItems = navItems.filter((item) =>
 		item.id === 'solicitacoes'
-			? canAccessRequests(currentUser?.role)
+			? (canReadRequests(currentUser?.role, userPerms) || canCreateRequests(userPerms))
 			: isAdmin || userPerms.includes(item.id === 'computadores' ? 'dispositivos' : item.id)
 	)
 

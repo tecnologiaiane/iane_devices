@@ -48,6 +48,11 @@ services:
       OCS_API_URL: "${OCS_API_URL:-}"
       OCS_AUTHORIZATION: "${OCS_AUTHORIZATION:-}"
       NODE_ENV: production
+      REQUESTS_INTEGRATION_ENABLED: "${REQUESTS_INTEGRATION_ENABLED:-false}"
+      REQUESTS_TICKET_URL: "${REQUESTS_TICKET_URL:-}"
+      REQUESTS_TICKET_PUBLIC_URL: "${REQUESTS_TICKET_PUBLIC_URL:-}"
+      REQUESTS_TICKET_TOKEN: "${REQUESTS_TICKET_TOKEN:-}"
+      REQUESTS_ALLOW_HTTP: "${REQUESTS_ALLOW_HTTP:-false}"
       PORT: 3000
       TZ: ${TZ:-America/Sao_Paulo}
       # Obrigatórios: o compose recusa iniciar sem estes valores definidos no .env.
