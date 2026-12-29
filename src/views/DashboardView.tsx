@@ -3,7 +3,7 @@ import { dataService, stockDisplayName } from '../services/dataStorage';
 import { formatDate } from '../utils/formatters';
 import { StatusBadge } from '../components/StatusBadge';
 import { Modal } from '../components/Modal';
-import { NavTab } from '../components/Sidebar';
+import type { NavTab } from '../config/moduleAccess';
 import { Catalogs, User } from '../types';
 import { Button } from '../components/button';
 import { Badge } from '../components/badge';

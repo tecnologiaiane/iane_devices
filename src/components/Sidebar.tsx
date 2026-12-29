@@ -21,20 +21,8 @@ import {
 	Sun,
 } from 'lucide-react'
 
-export type NavTab =
-	| 'computadores'
-	| 'dashboard'
-	| 'dispositivos'
-	| 'linhas'
-	| 'colaboradores'
-	| 'movimentacoes'
-	| 'solicitacoes'
-	| 'termos'
-	| 'relatorios'
-	| 'configuracoes'
-
 import { User as UserType } from '../types'
-import { canCreateRequests, canReadRequests } from '../config/requestAccess'
+import { canAccessModule, type NavTab } from '../config/moduleAccess'
 import { Button } from './button'
 import { cn } from '../lib/utils'
 
@@ -173,14 +161,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 		{ id: 'configuracoes', label: 'Configurações', icon: Settings },
 	]
 
-	const userPerms = currentUser?.permissions || []
-	const isAdmin = currentUser?.role === 'admin' || userPerms.includes('all')
-
-	const permittedItems = navItems.filter((item) =>
-		item.id === 'solicitacoes'
-			? (canReadRequests(currentUser?.role, userPerms) || canCreateRequests(userPerms))
-			: isAdmin || userPerms.includes(item.id === 'computadores' ? 'dispositivos' : item.id)
-	)
+	const permittedItems = navItems.filter((item) => canAccessModule(currentUser, item.id))
 
 	const term = normalize(searchTerm)
 	const itemsById = new Map(permittedItems.map((item) => [item.id, item]))

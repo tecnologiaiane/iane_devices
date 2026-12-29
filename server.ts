@@ -18,6 +18,7 @@ import { promises as fs } from 'fs';
 import { requestTicketProgress, ticketPortalLink, TicketSyncError, type TicketOpening } from './src/lib/equipmentRequests';
 import type { RequestIntegration, RequestRecord } from './src/types';
 import { canViewAllRequests, canCreateRequests, canReadRequests, canDecideLegacyRequests, isLegacyRequest } from './src/config/requestAccess';
+import { SHARED_READ_PERMISSIONS } from './src/config/moduleAccess';
 import { USER_ROLES, parseUserRole, isPrivilegedUserRole } from './src/config/userRoles';
 
 dotenv.config();
@@ -983,7 +984,7 @@ function requirePermission(permission: string) {
  * A sincronização do front-end lê as seis bases de uma vez, por isso a leitura é
  * liberada para quem tem acesso a pelo menos um módulo (as escritas continuam restritas).
  */
-function requireAnyPermission(permissions: string[]) {
+function requireAnyPermission(permissions: readonly string[]) {
   return (req: Request, res: Response, next: NextFunction) => {
     const user = (req as any).user;
     if (!user) {
@@ -998,17 +999,7 @@ function requireAnyPermission(permissions: string[]) {
   };
 }
 
-const READ_PERMISSIONS = [
-  'dashboard',
-  'dispositivos',
-  'linhas',
-  'colaboradores',
-  'movimentacoes',
-  'termos',
-  'relatorios',
-  'configuracoes',
-];
-const requireReadAccess = requireAnyPermission(READ_PERMISSIONS);
+const requireReadAccess = requireAnyPermission(SHARED_READ_PERMISSIONS);
 
 const integratedRequests = process.env.REQUESTS_INTEGRATION_ENABLED === 'true';
 

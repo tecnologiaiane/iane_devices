@@ -2,13 +2,14 @@ import { ScreenLoading } from './components/ScreenLoading';
 import { ComputersView } from './views/ComputersView';
 import React, { useState } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { Sidebar, NavTab } from './components/Sidebar';
+import { Sidebar } from './components/Sidebar';
 import { Device, PhoneLine, Collaborator, DocumentTerm, MovementType, RequestRecord, User } from './types';
 import { dataService } from './services/dataStorage';
 import { authService } from './services/authService';
 import { apiClient } from './services/apiClient';
 import { LoginView } from './views/LoginView';
-import { canCreateRequests, canReadRequests, canDecideLegacyRequests, isLegacyRequest } from './config/requestAccess';
+import { canDecideLegacyRequests, isLegacyRequest } from './config/requestAccess';
+import { canAccessModule, type NavTab } from './config/moduleAccess';
 import { Menu } from 'lucide-react';
 
 // Views e modais são carregados sob demanda (React.lazy): o bundle inicial fica
@@ -63,8 +64,8 @@ const TermViewerModal = React.lazy(() =>
 const ViewFallback = () => <ScreenLoading />;
 
 const tabToPath: Record<NavTab, string> = {
-  computadores: '/computadores',
   dashboard: '/dashboard',
+  computadores: '/computadores',
   dispositivos: '/dispositivos',
   linhas: '/linhas',
   colaboradores: '/colaboradores',
@@ -90,7 +91,6 @@ const PAGE_TITLES: Record<NavTab, string> = {
 };
 
 const pathToTab: Record<string, NavTab> = {
-  '/': 'dashboard',
   '/computadores': 'computadores',
   '/dashboard': 'dashboard',
   '/dispositivos': 'dispositivos',
@@ -106,6 +106,7 @@ const pathToTab: Record<string, NavTab> = {
 const SIDEBAR_COLLAPSED_KEY = 'iane_sidebar_collapsed_v1';
 const THEME_KEY = 'iane_theme_v1';
 const computerIdFromPath = (path: string) => /^\/computadores\/([1-9][0-9]{0,49})$/.exec(path)?.[1];
+const NO_MODULE_PATH = '/sem-acesso';
 
 type Theme = 'light' | 'dark';
 
@@ -137,7 +138,17 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<User | null>(() => authService.getCurrentUser());
   const normalizedPath = location.pathname.replace(/\/+$/, '') || '/';
   const computerId = computerIdFromPath(normalizedPath);
-  const activeTab = computerId ? 'computadores' : pathToTab[normalizedPath] || 'dashboard';
+  const isLoginPath = normalizedPath === '/login';
+  const requestedPath = isLoginPath ? (location.state as { from?: string } | null)?.from : normalizedPath;
+  const requestedTab = requestedPath
+    ? (computerIdFromPath(requestedPath) ? 'computadores' : pathToTab[requestedPath])
+    : undefined;
+  const firstAllowedTab = (Object.keys(tabToPath) as NavTab[]).find((tab) => canAccessModule(currentUser, tab));
+  const destination = requestedPath && requestedTab && canAccessModule(currentUser, requestedTab)
+    ? requestedPath
+    : firstAllowedTab ? tabToPath[firstAllowedTab] : NO_MODULE_PATH;
+  const noModule = destination === NO_MODULE_PATH;
+  const activeTab = (computerId ? 'computadores' : pathToTab[normalizedPath]) || 'dashboard';
   const setActiveTab = (tab: NavTab) => {
     navigate(tabToPath[tab]);
   };
@@ -231,7 +242,7 @@ export default function App() {
 
   // Aguarda os dados oficiais antes de montar cada tela que usa o cache compartilhado.
   React.useEffect(() => {
-    if (!currentUser || normalizedPath === '/login' || !usesSharedScreenCache) return;
+    if (!currentUser || normalizedPath !== destination || noModule || !usesSharedScreenCache) return;
     let active = true;
     const load = async () => {
       try {
@@ -247,47 +258,21 @@ export default function App() {
     };
     void load();
     return () => { active = false; };
-  }, [currentUser, normalizedPath, screenKey, usesSharedScreenCache]);
+  }, [currentUser, normalizedPath, destination, noModule, screenKey, usesSharedScreenCache]);
 
   // Rotas protegidas: sem sessão, manda para /login guardando o caminho de origem
   React.useEffect(() => {
-    const isLoginPath = normalizedPath === '/login';
     if (!currentUser && !isLoginPath) {
       navigate('/login', { replace: true, state: { from: normalizedPath } });
     }
-  }, [currentUser, normalizedPath, navigate]);
+  }, [currentUser, isLoginPath, normalizedPath, navigate]);
 
-  // Usuário autenticado não deve permanecer na tela de login.
-  // Também é aqui que o retorno ao caminho de origem acontece: navegar no handler
-  // de login competia com este efeito (o redirect para /dashboard vencia a corrida).
+  // Preserva o destino original quando a conta tem acesso à tela.
   React.useEffect(() => {
-    if (!currentUser || normalizedPath !== '/login') return;
-    const from = (location.state as { from?: string } | null)?.from;
-    const target = from && from !== '/login' && (pathToTab[from] || computerIdFromPath(from)) ? from : tabToPath.dashboard;
-    navigate(target, { replace: true });
-  }, [currentUser, normalizedPath, navigate, location.state]);
-
-  // Normaliza a URL: raiz e caminhos desconhecidos redirecionam para a aba inicial
-  React.useEffect(() => {
-    if (!currentUser) return;
-    if (normalizedPath === '/login') return;
-    if ((!pathToTab[normalizedPath] && !computerId) || normalizedPath === '/') {
-      navigate(tabToPath.dashboard, { replace: true });
+    if (currentUser && normalizedPath !== destination) {
+      navigate(destination, { replace: true });
     }
-  }, [currentUser, normalizedPath, computerId, navigate]);
-
-  // Guarda de rota / permissão: se usuário não tem permissão para a aba ativa, redireciona para dashboard
-  React.useEffect(() => {
-    if (currentUser && activeTab !== 'dashboard') {
-      const perms = currentUser.permissions || [];
-      const hasPerm = activeTab === 'solicitacoes'
-        ? (canReadRequests(currentUser.role, currentUser.permissions) || canCreateRequests(currentUser.permissions))
-        : currentUser.role === 'admin' || perms.includes('all') || perms.includes(activeTab === 'computadores' ? 'dispositivos' : activeTab);
-      if (!hasPerm) {
-        navigate(tabToPath.dashboard, { replace: true });
-      }
-    }
-  }, [currentUser, activeTab, navigate]);
+  }, [currentUser, normalizedPath, destination, navigate]);
 
   // Modal States
   const [isMovementModalOpen, setIsMovementModalOpen] = useState(false);
@@ -422,6 +407,8 @@ export default function App() {
     );
   }
 
+  if (normalizedPath !== destination) return <ViewFallback />;
+
   // Metrics for badges
   const metrics = dataService.getDashboardMetrics();
 
@@ -470,10 +457,14 @@ export default function App() {
               <Menu className="w-4 h-4" />
             </button>
             <h1 className="text-xl sm:text-2xl font-semibold text-text-primary tracking-[-0.01em]">
-              {computerId ? 'Detalhes do computador' : PAGE_TITLES[activeTab]}
+              {noModule ? 'Acesso à Gestão' : computerId ? 'Detalhes do computador' : PAGE_TITLES[activeTab]}
             </h1>
           </div>
-          {isScreenLoading ? <ScreenLoading label={`Carregando ${PAGE_TITLES[activeTab].toLocaleLowerCase("pt-BR")}`} /> : <React.Suspense fallback={<ViewFallback />}>
+          {noModule ? (
+            <p className="text-sm text-text-muted">
+              Sua conta ainda não tem acesso a nenhum módulo. Solicite a liberação ao administrador do sistema.
+            </p>
+          ) : isScreenLoading ? <ScreenLoading label={`Carregando ${PAGE_TITLES[activeTab].toLocaleLowerCase("pt-BR")}`} /> : <React.Suspense fallback={<ViewFallback />}>
           {activeTab === 'dashboard' && (
             <DashboardView
               key={refreshKey}
@@ -518,7 +509,7 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'solicitacoes' && (canReadRequests(currentUser.role, currentUser.permissions) || canCreateRequests(currentUser.permissions)) && (
+          {activeTab === 'solicitacoes' && (
             <RequestsView currentUser={currentUser} />
           )}
 
