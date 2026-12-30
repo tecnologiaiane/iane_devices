@@ -19,6 +19,7 @@ import { requestTicketProgress, ticketPortalLink, TicketSyncError, type TicketOp
 import type { RequestIntegration, RequestRecord } from './src/types';
 import { canViewAllRequests, canCreateRequests, canReadRequests, canDecideLegacyRequests, isLegacyRequest } from './src/config/requestAccess';
 import { maskDeliveryCpf, parseDeliveryCpf, validateDeliveryFields } from './src/config/requestDelivery';
+import { decrypt, isEncrypted } from './src/utils/crypto';
 import { SHARED_READ_PERMISSIONS } from './src/config/moduleAccess';
 import { USER_ROLES, parseUserRole, isPrivilegedUserRole } from './src/config/userRoles';
 
@@ -1819,12 +1820,17 @@ function mergeRow(row: any): any {
   return out;
 }
 
+function readStoredDeliveryCpf(value: unknown): string | undefined {
+  if (typeof value !== 'string') return;
+  return parseDeliveryCpf(isEncrypted(value) ? decrypt(value) : value);
+}
+
 function mapRequestRow(row: any) {
   const createdAt = row.createdAt instanceof Date ? row.createdAt.toISOString() : String(row.createdAt || '');
   const decidedAt = row.decidedAt instanceof Date ? row.decidedAt.toISOString() : row.decidedAt || undefined;
   const safeData = row.data && typeof row.data === 'object' ? { ...row.data } : {};
   if (row.type === 'Entrega' && typeof safeData.cpf === 'string') {
-    safeData.cpf = maskDeliveryCpf(safeData.cpf);
+    safeData.cpf = maskDeliveryCpf(readStoredDeliveryCpf(safeData.cpf) || safeData.cpf);
   }
   if (safeData.integration?.managed) {
     const { ticketId, publicId, updatedAt, checklist, completionObservedAt, history, syncError } = safeData.integration;
@@ -3396,6 +3402,33 @@ async function lockLegacyRequest(client: pg.PoolClient, id: string) {
   return row;
 }
 
+function deliveryDestination(movements: any[], devices: any[], lines: any[]): string {
+  const [movement] = movements;
+  const [device] = devices;
+  const destination = movement?.destinationCollaboratorId;
+  const [line] = lines;
+  if (movements.length !== 1 || movement?.type !== 'Entrega' ||
+      typeof destination !== 'string' || !destination.trim() ||
+      devices.length !== 1 || typeof movement.deviceId !== 'string' || !movement.deviceId ||
+      device?.id !== movement.deviceId ||
+      device?.currentCollaboratorId !== destination ||
+      (movement.phoneLineId
+        ? lines.length !== 1 || line?.id !== movement.phoneLineId ||
+          line?.associatedDeviceId !== device.id || line?.currentCollaboratorId !== destination ||
+          device.associatedLineId !== line.id
+        : lines.length !== 0)) {
+    throw new HttpError(400, 'Informe um único destino para a movimentação, o aparelho e a linha da Entrega.');
+  }
+  return destination;
+}
+
+function requireMatchingDeliveryCpf(requested: unknown, registered: unknown): void {
+  const cpf = readStoredDeliveryCpf(requested);
+  if (!cpf || cpf !== readStoredDeliveryCpf(registered)) {
+    throw new HttpError(400, 'Selecione o colaborador cadastrado com o mesmo CPF informado na solicitação.');
+  }
+}
+
 app.post('/api/requests/:id/reject', requireLegacyRequestApprover, route(async (req, res) => {
   const user = (req as any).user;
   const requestId = String(req.params.id || '');
@@ -3438,7 +3471,7 @@ app.post('/api/requests/:id/reject', requireLegacyRequestApprover, route(async (
     rejectionReason: reason || undefined,
   };
   memoryStore.requests[requestIndex] = decidedRequest;
-  return res.json({ success: true, data: decidedRequest });
+  return res.json({ success: true, data: mapRequestRow(decidedRequest) });
 }));
 
 app.post('/api/requests/:id/approve', requireLegacyRequestApprover, route(async (req, res) => {
@@ -3457,6 +3490,15 @@ app.post('/api/requests/:id/approve', requireLegacyRequestApprover, route(async 
       const current = await lockLegacyRequest(client, requestId);
       if (movements.length === 0) throw new HttpError(400, 'A aprovação precisa registrar ao menos uma movimentação.');
       if (current.type !== req.body?.type) throw new HttpError(400, 'O fluxo enviado não corresponde ao tipo da solicitação.');
+
+      if (current.type === 'Entrega') {
+        const destination = deliveryDestination(movements, devices, lines);
+        const { rows: [collaborator] } = await client.query(
+          "SELECT data->>'cpf' AS cpf FROM collaborators WHERE id = $1 AND active IS TRUE FOR SHARE",
+          [destination],
+        );
+        requireMatchingDeliveryCpf(current.data.cpf, collaborator?.cpf);
+      }
 
       for (const expectedDevice of Array.isArray(expected.devices) ? expected.devices : []) {
         const fresh = await client.query(
@@ -3532,6 +3574,12 @@ app.post('/api/requests/:id/approve', requireLegacyRequestApprover, route(async 
   requireLegacyPendingRequest(request);
   if (movements.length === 0) throw new HttpError(400, 'A aprovação precisa registrar ao menos uma movimentação.');
   if (request.type !== req.body?.type) throw new HttpError(400, 'O fluxo enviado não corresponde ao tipo da solicitação.');
+  if (request.type === 'Entrega') {
+    const destination = deliveryDestination(movements, devices, lines);
+    const collaborator = memoryStore.collaborators.find((item: any) =>
+      item.id === destination && item.active !== false && item.status !== 'Desligado');
+    requireMatchingDeliveryCpf(request.data?.cpf, collaborator?.cpf);
+  }
   for (const expectedDevice of Array.isArray(expected.devices) ? expected.devices : []) {
     const row = memoryStore.devices.find((item: any) => item.id === expectedDevice.id);
     if (!row || row.status !== expectedDevice.status ||
@@ -3583,7 +3631,7 @@ app.post('/api/requests/:id/approve', requireLegacyRequestApprover, route(async 
   };
   const index = memoryStore.requests.findIndex((item: any) => item.id === requestId);
   memoryStore.requests[index] = decidedRequest;
-  return res.json({ success: true, data: { request: decidedRequest, devices, lines, movements: approvedMovements } });
+  return res.json({ success: true, data: { request: mapRequestRow(decidedRequest), devices, lines, movements: approvedMovements } });
 }));
 
 // 7. Movimentações Patrimoniais

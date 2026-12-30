@@ -1,6 +1,7 @@
 import React, { useRef, useState, useEffect } from 'react'
 import { Modal } from '../Modal'
 import { fieldClass } from '../field'
+import { maskDeliveryCpf } from '../../config/requestDelivery'
 import { Device, PhoneLine, Collaborator, DeviceCondition, DocumentTerm, RequestRecord, TermType, CatalogItem } from '../../types'
 import { dataService } from '../../services/dataStorage'
 import { apiClient } from '../../services/apiClient'
@@ -408,13 +409,6 @@ export const MovementModal: React.FC<MovementModalProps> = ({
 		let completedMovementId: string | undefined;
 		let completedBatchId: string | undefined;
 		if (approvalRequest) {
-			if (approvalRequest.type === 'Entrega') {
-				const requestedCpf = String(approvalRequest.data?.cpf || '').replace(/\D/g, '');
-				const selectedCpf = String(collaborators.find((collaborator) => collaborator.id === entregaCollabId)?.cpf || '').replace(/\D/g, '');
-				if (!requestedCpf || requestedCpf !== selectedCpf) {
-					return setErrorMessage('Selecione o colaborador cadastrado com o mesmo CPF informado na solicitação.');
-				}
-			}
 			setIsApprovalSubmitting(true);
 			let result;
 			try {
@@ -606,7 +600,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
 					<div className="radius-lg border border-status-warning-border bg-status-warning-bg p-3 text-xs text-status-warning-fg">
 						<strong className="block text-text-primary">Aprovação da solicitação · {approvalRequest.requesterName}</strong>
 						{approvalRequest.type === 'Entrega' ? (
-							<span>Funcionário informado: {approvalRequest.data.employeeName} · CPF {approvalRequest.data.cpf} · Cargo {approvalRequest.data.position}. Associe um colaborador cadastrado para executar a entrega.</span>
+						<span>Funcionário informado: {approvalRequest.data.employeeName} · CPF {maskDeliveryCpf(approvalRequest.data.cpf)} · Cargo {approvalRequest.data.position}. Associe um colaborador cadastrado para executar a entrega.</span>
 						) : approvalRequest.type === 'Devolução' ? (
 							<span>Colaborador: {approvalRequest.data.collaboratorName}. Selecione um aparelho vinculado, se houver; a ausência de linha não impede a devolução.</span>
 						) : (

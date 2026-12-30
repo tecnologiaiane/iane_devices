@@ -332,11 +332,6 @@ export default function App() {
     } else if (request.type === 'Troca de Aparelho') {
       deviceId = data.oldDeviceId;
       collaboratorId = data.collaboratorId;
-    } else {
-      const cpf = String(data.cpf || '').replace(/\D/g, '');
-      collaboratorId = dataService.getCollaborators().find((collaborator) =>
-        cpf && String(collaborator.cpf || '').replace(/\D/g, '') === cpf
-      )?.id;
     }
     setMovementApprovalRequest(request);
     setMovementPreselectDeviceId(deviceId);
