@@ -14,6 +14,9 @@ export interface SearchableOption {
 const fieldStyles = `${fieldClass} h-10 px-3`
 
 interface SearchableSelectProps {
+	id?: string
+	'aria-describedby'?: string
+	'aria-invalid'?: boolean
 	value: string
 	options: SearchableOption[]
 	onChange: (value: string) => void
@@ -22,6 +25,9 @@ interface SearchableSelectProps {
 }
 
 export const SearchableSelect: React.FC<SearchableSelectProps> = ({
+	id,
+	'aria-describedby': describedBy,
+	'aria-invalid': invalid,
 	value,
 	options,
 	onChange,
@@ -53,6 +59,9 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
 			<Popover.Trigger asChild>
 				<button
 					type="button"
+					id={id}
+					aria-describedby={describedBy}
+					aria-invalid={invalid}
 					disabled={disabled}
 					className={cn(
 						fieldStyles,

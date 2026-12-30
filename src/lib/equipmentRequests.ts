@@ -84,9 +84,13 @@ export async function requestTicketProgress(externalId: string, opening?: Ticket
   }
   if (!response.ok) {
     const retryAfter = response.status === 429 ? Number(response.headers.get('Retry-After')) || 60 : 0;
-    const message = response.status === 403
-      ? 'O solicitante precisa estar ativo e vinculado ao departamento da integração em Chamados.'
-      : 'Falha de comunicação com o sistema de chamados (HTTP ' + response.status + ').';
+    let message = 'Falha de comunicação com o sistema de chamados (HTTP ' + response.status + ').';
+    if (response.status === 403) {
+      message = 'Confira se o e-mail da Gestão corresponde a uma única conta ativa vinculada ao departamento da integração em Chamados e se o departamento permite abertura por solicitantes.';
+    } else if (response.status === 503 && opening?.type === 'Entrega') {
+      const body = await response.json().catch(() => null);
+      if (body?.error?.code === 'delivery_not_configured') message = 'Entrega não configurada na integração. Confira a subcategoria de Entrega no Chamados.';
+    }
     throw new TicketSyncError(message, retryAfter);
   }
   const data: unknown = await response.json().catch(() => null);

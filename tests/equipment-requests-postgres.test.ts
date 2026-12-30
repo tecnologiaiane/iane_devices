@@ -4,6 +4,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import pg from 'pg';
+import { encrypt } from '../src/utils/crypto';
 
 const databaseUrl = process.env.REQUESTS_TEST_DATABASE_URL;
 const appDatabaseUrl = process.env.REQUESTS_TEST_APP_DATABASE_URL;
@@ -28,10 +29,16 @@ test('solicitações com PostgreSQL preservam escopo, custódia e histórico dur
   const legacyId = 'req-legacy-' + suffix;
   const legacyReturnId = 'req-return-' + suffix;
   const movementId = 'req-movement-' + suffix;
+  const legacyDeliveryId = 'req-legacy-delivery-' + suffix;
+  const legacyDeliveryMovementId = 'req-legacy-movement-' + suffix;
+  const legacyStockId = 'req-legacy-stock-' + suffix;
+  const lineId = 'req-line-' + suffix;
+  const usedLineId = 'req-used-line-' + suffix;
   const ticketToken = 'test-token-' + 'x'.repeat(32);
   const tickets = new Map<string, { ticketId: number; publicId: string; externalId: string; type: string }>();
   const posted: string[] = [];
   const postedEmails: string[] = [];
+  const postedBodies = new Map<string, string>();
   let mode: 'offline' | 'pending' | 'completed' | 'rejected' = 'offline';
   let requesterId: string | undefined;
   let readerId: string | undefined;
@@ -50,12 +57,13 @@ test('solicitações com PostgreSQL preservam escopo, custódia e histórico dur
       const input = JSON.parse(Buffer.concat(chunks).toString());
       externalId = input.externalId;
       posted.push(externalId);
+      postedBodies.set(externalId, JSON.stringify(input));
       postedEmails.push(input.requesterEmail);
       if (!tickets.has(externalId) && input.requesterEmail !== 'requests@example.com') {
         res.writeHead(403).end();
         return;
       }
-      if (!input.description.includes('Motivo:')) {
+      if (!input.description.includes(input.type === 'Entrega' ? 'Funcionário:' : 'Motivo:')) {
         res.writeHead(400).end();
         return;
       }
@@ -98,7 +106,10 @@ test('solicitações com PostgreSQL preservam escopo, custódia e histórico dur
     }
     if (readerId) await db.query('DELETE FROM system_users WHERE id = $1', [readerId]);
     await db.query('DELETE FROM movements WHERE id = $1', [movementId]);
+    await db.query('DELETE FROM movements WHERE id = $1', [legacyDeliveryMovementId]);
+    await db.query('DELETE FROM phone_lines WHERE id IN ($1, $2)', [lineId, usedLineId]);
     await db.query('DELETE FROM devices WHERE id = $1', [deviceId]);
+    await db.query('DELETE FROM devices WHERE id = $1', [legacyStockId]);
     await db.query('DELETE FROM collaborators WHERE id IN ($1, $2)', [ownerId, destinationId]);
     await db.end();
   });
@@ -176,7 +187,7 @@ test('solicitações com PostgreSQL preservam escopo, custódia e histórico dur
 
   const data = { collaboratorId: ownerId, deviceId, reason: 'Motivo de teste', notes: 'Observações registradas' };
   const requestKey = randomBytes(16).toString('hex');
-  const post = (type: string, fields: typeof data & { destinationCollaboratorId?: string } = data, key = requestKey) =>
+  const post = (type: string, fields: Record<string, unknown> = data, key = requestKey) =>
     api('/requests', 'POST', token, { type, data: fields, requestKey: key });
   assert.equal((await post('Entrega')).status, 400);
   assert.equal((await post('Devolução', { ...data, collaboratorId: destinationId })).status, 400);
@@ -227,6 +238,56 @@ test('solicitações com PostgreSQL preservam escopo, custódia e histórico dur
   assert.equal((await post('Substituição', data, randomBytes(16).toString('hex'))).status, 201);
   assert.equal((await post('Transferência', { ...data, destinationCollaboratorId: destinationId }, randomBytes(16).toString('hex'))).status, 201);
   assert.deepEqual([...tickets.values()].map((item) => item.type), ['Devolução', 'Substituição', 'Transferência']);
+
+  await t.test('Entrega sem colaborador, CPF restrito e reenvio idempotente', async () => {
+    await db.query(`INSERT INTO phone_lines (id, phone_number, operator, status, current_collaborator_id)
+      VALUES ($1, '11900000001', 'Vivo', 'Disponível', NULL),
+             ($2, '11900000002', 'Vivo', 'Disponível', $3)`, [lineId, usedLineId, ownerId]);
+    const options = await api('/requests/options?type=Entrega', 'GET', token);
+    assert.equal(options.status, 200);
+    assert.ok(options.body.data.lines.some((line: { id: string }) => line.id === lineId));
+    assert.ok(!options.body.data.lines.some((line: { id: string }) => line.id === usedLineId));
+    const cpf = '52998224725';
+    const fields = {
+      employeeName: 'Funcionário sem cadastro', cpf, position: 'Analista',
+      department: options.body.data.departments[0].name,
+      deliveryDate: '2027-01-15', isNewLine: 'Não', lineId,
+      notes: 'O CPF 529.982.247-25 deve ficar restrito ao cadastro.',
+    };
+    const key = randomBytes(16).toString('hex');
+    assert.equal((await post('Entrega', { ...fields, cpf: '11111111111' }, key)).status, 400);
+    assert.equal((await post('Entrega', { ...fields, deliveryDate: '2027-02-30' }, key)).status, 400);
+    assert.equal((await post('Entrega', { ...fields, lineId: usedLineId }, key)).status, 400);
+    mode = 'offline';
+    const pending = await post('Entrega', fields, key);
+    mode = 'pending';
+    assert.equal(pending.status, 201, JSON.stringify(pending.body));
+    const delivery = pending.body.data;
+    assert.equal(delivery.status, 'Aguardando integração');
+    assert.equal(delivery.data.cpf, '529.***.**-25');
+    assert.equal(delivery.data.employeeName, fields.employeeName);
+    assert.equal(delivery.data.lineNumber, '11900000001');
+    assert.equal(delivery.data.lineCarrier, 'Vivo');
+    assert.doesNotMatch(JSON.stringify(delivery), /52998224725|529\.982\.247-25/);
+    const saved = await db.query('SELECT data FROM movement_requests WHERE id = $1', [delivery.id]);
+    assert.equal(saved.rows[0].data.cpf, cpf);
+    assert.doesNotMatch(postedBodies.get(delivery.id)!, /cpf"\s*:|52998224725|529\.982\.247-25/i);
+    const audit = await db.query('SELECT * FROM audit_logs WHERE entity_id = $1', [delivery.id]);
+    assert.doesNotMatch(JSON.stringify(audit.rows), /52998224725|529\.982\.247-25/);
+    await db.query("UPDATE movement_requests SET data = data #- '{integration,lastAttempt}' WHERE id = $1", [delivery.id]);
+    const retry = await post('Entrega', fields, key);
+    assert.equal(retry.status, 200);
+    assert.equal(retry.body.data.id, delivery.id);
+    assert.equal(retry.body.data.status, 'Pendente de aprovação');
+    assert.equal(retry.body.data.data.integration.ticketId, tickets.get(delivery.id)?.ticketId);
+    assert.equal(posted.filter((entry) => entry === delivery.id).length, 2);
+    assert.equal((await db.query('SELECT id FROM movement_requests WHERE id = $1', [delivery.id])).rowCount, 1);
+    assert.equal((await db.query('SELECT current_collaborator_id FROM phone_lines WHERE id = $1', [lineId])).rows[0].current_collaborator_id, null);
+    const newLine = await post('Entrega', { ...fields, isNewLine: 'Sim', lineId: '' }, randomBytes(16).toString('hex'));
+    assert.equal(newLine.status, 201);
+    assert.equal(newLine.body.data.data.isNewLine, 'Sim');
+    assert.equal(newLine.body.data.data.lineNumber, undefined);
+  });
   assert.equal((await db.query('SELECT current_collaborator_id FROM devices WHERE id = $1', [deviceId])).rows[0].current_collaborator_id, ownerId);
   assert.equal((await db.query('SELECT id FROM movements WHERE device_id = $1', [deviceId])).rowCount, 0);
   assert.equal((await db.query("SELECT id FROM audit_logs WHERE entity_id = $1 AND action = 'CRIAR'", [id])).rowCount, 1);
@@ -244,6 +305,54 @@ test('solicitações com PostgreSQL preservam escopo, custódia e histórico dur
   const { body: { token: otherToken } } = await api('/auth/login', 'POST', undefined, { username: username + '_reader', password });
   assert.ok(otherToken);
   assert.deepEqual((await api('/requests/sync', 'POST', otherToken, { requestId: id })).body.data, []);
+
+  await t.test('Entrega legada valida o CPF cadastrado no servidor e mantém a máscara', async () => {
+    const cpf = '52998224725';
+    await db.query(
+      'UPDATE collaborators SET data = jsonb_build_object(\'cpf\', $2::text) WHERE id = $1',
+      [ownerId, encrypt(cpf)],
+    );
+    await db.query(
+      'UPDATE collaborators SET data = jsonb_build_object(\'cpf\', $2::text) WHERE id = $1',
+      [destinationId, '11144477735'],
+    );
+    await db.query(`INSERT INTO devices (id, tag, brand, model, status)
+      VALUES ($1, $1, 'Marca', 'Modelo', 'Disponível')`, [legacyStockId]);
+    await db.query(`INSERT INTO movement_requests (id, request_type, created_by_id, requester_name, data)
+      VALUES ($1, 'Entrega', $2, 'Solicitante Teste', $3::jsonb)`,
+    [legacyDeliveryId, requesterId, JSON.stringify({ employeeName: 'Funcionário legado', cpf: '529.982.247-25' })]);
+
+    const original = await api('/requests', 'GET', adminToken);
+    assert.equal(original.body.data.find((row: { id: string }) => row.id === legacyDeliveryId).data.cpf, '529.***.**-25');
+    const url = '/requests/' + legacyDeliveryId + '/approve';
+    const payload = (destination: string, deviceDestination = destination) => ({
+      type: 'Entrega',
+      cpf,
+      expected: { devices: [{ id: legacyStockId, status: 'Disponível' }] },
+      devices: [{ id: legacyStockId, assetTag: legacyStockId, brand: 'Marca', model: 'Modelo',
+        status: 'Em uso', currentCollaboratorId: deviceDestination }],
+      movements: [{ id: legacyDeliveryMovementId, deviceId: legacyStockId, type: 'Entrega',
+        date: '2026-12-22', registeredBy: 'TI', destinationCollaboratorId: destination }],
+    });
+    assert.equal((await api(url, 'POST', token, payload(ownerId))).status, 403);
+    const mismatch = await api(url, 'POST', adminToken, payload(destinationId));
+    assert.equal(mismatch.status, 400);
+    assert.match(mismatch.body.message, /mesmo CPF/);
+    assert.doesNotMatch(JSON.stringify(mismatch.body), /52998224725|11144477735/);
+    assert.equal((await api(url, 'POST', adminToken, payload(ownerId, destinationId))).status, 400);
+    const unchanged = await db.query('SELECT status FROM movement_requests WHERE id = $1', [legacyDeliveryId]);
+    assert.equal(unchanged.rows[0].status, 'Pendente de aprovação');
+    assert.equal((await db.query('SELECT id FROM movements WHERE id = $1', [legacyDeliveryMovementId])).rowCount, 0);
+    assert.equal((await db.query('SELECT current_collaborator_id FROM devices WHERE id = $1', [legacyStockId])).rows[0].current_collaborator_id, null);
+
+    const approved = await api(url, 'POST', adminToken, payload(ownerId));
+    assert.equal(approved.status, 200, JSON.stringify(approved.body));
+    assert.equal(approved.body.data.request.status, 'Aprovada');
+    assert.equal(approved.body.data.request.data.cpf, '529.***.**-25');
+    assert.deepEqual(approved.body.data.request.movementIds, [legacyDeliveryMovementId]);
+    assert.equal((await db.query('SELECT current_collaborator_id FROM devices WHERE id = $1', [legacyStockId])).rows[0].current_collaborator_id, ownerId);
+    assert.equal((await api(url, 'POST', adminToken, payload(ownerId))).status, 409);
+  });
 
   await t.test('admin resolve pendências legadas com decisão única e registra a movimentação', async () => {
     assert.equal((await api('/requests/' + legacyId + '/reject', 'POST', token, { reason: 'Sem autorização' })).status, 403);
@@ -280,7 +389,7 @@ test('solicitações com PostgreSQL preservam escopo, custódia e histórico dur
     assert.equal(initial.status, 201, JSON.stringify(initial.body));
     const retryId = initial.body.data.id;
     assert.equal(initial.body.data.status, 'Aguardando integração');
-    assert.match(initial.body.data.data.integration.syncError, /solicitante precisa estar ativo/);
+    assert.match(initial.body.data.data.integration.syncError, /única conta ativa vinculada/);
     assert.equal(tickets.has(retryId), false);
 
     const corrected = await api('/users/' + requesterId, 'PUT', adminToken, { email: 'requests@example.com' });

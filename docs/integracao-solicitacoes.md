@@ -1,12 +1,12 @@
 # Integração de solicitações com Chamados
 
-A Gestão registra devoluções, substituições e transferências de aparelhos com custódia cadastrada. A equipe de TI registra as movimentações no fluxo patrimonial existente. Em Chamados, mantenha nos três modelos de checklist uma tarefa obrigatória para registrar a movimentação. A aprovação, a execução do checklist e o encerramento do chamado ocorrem em Chamados.
+A Gestão registra entregas para funcionários ainda sem cadastro e devoluções, substituições e transferências de aparelhos com custódia cadastrada. Na Entrega, o CPF fica na base da Gestão e é mostrado mascarado. A descrição enviada ao Chamados inclui funcionário, cargo, departamento, data desejada e linha. A equipe de TI registra as movimentações no fluxo patrimonial existente. Em Chamados, mantenha nos quatro modelos de checklist uma tarefa obrigatória para registrar a movimentação. A aprovação, a execução do checklist e o encerramento do chamado ocorrem em Chamados.
 
 ## Preparação
 
 1. Confirme backups dos bancos, dos anexos e das configurações. Preserve os arquivos `.env` e os volumes existentes ao reconstruir as aplicações.
 2. Configure o departamento, a categoria, as subcategorias, o token e os modelos de checklist conforme a documentação de Chamados. Confirme a migração `0028_equipment_requests` e teste o contrato com a coleção do Postman de Chamados. [Documentação de Chamados](https://github.com/tecnologiaiane/iane_chamados/blob/main/docs/integracao-equipamentos.md)
-3. Vincule cada solicitante ativo ao departamento da integração em Chamados. Use o mesmo e-mail cadastrado na Gestão.
+3. Vincule cada conta ativa autorizada ao departamento da integração em Chamados. Use o mesmo e-mail cadastrado na Gestão.
 4. Acrescente as variáveis abaixo ao `.env` existente da Gestão. O token deve ser o mesmo que `EQUIPMENT_REQUESTS_TOKEN` em Chamados e deve ficar nos backends.
 
 ```dotenv
@@ -27,7 +27,7 @@ Na edição do usuário, habilite **Solicitações (Abertura)** individualmente,
 
 ## Homologação
 
-- Abra uma solicitação de cada tipo. Confira colaborador, patrimônio, protocolo, categoria, subcategoria e estado **Pendente de aprovação**.
+- Abra uma solicitação de cada tipo. Confira os dados do formulário, o protocolo, a categoria, a subcategoria e o estado **Pendente de aprovação**.
 - Aprove no portal e confirme a criação do checklist. Marque o progresso, registre a movimentação pela rotina da TI e finalize o chamado. Confira o acompanhamento na Gestão. Teste também uma recusa e seu motivo.
 - Indisponibilize Chamados no ambiente de teste, abra uma solicitação e retome a conexão. Use **Atualizar** ou **Tentar sincronizar**. Confira que o registro original é preservado e que cada solicitação gera um único chamado. Se houver divergência de e-mail, corrija o cadastro na Gestão e sincronize a solicitação original. A nova tentativa lê o e-mail atualizado do solicitante e reutiliza o identificador já registrado.
 - Teste um usuário de consulta tentando abrir via tela e API, um usuário de abertura sem consulta e um administrador sem a permissão explícita de abertura.

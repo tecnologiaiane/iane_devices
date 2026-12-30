@@ -46,6 +46,8 @@ COPY init-db.sql ./init-db.sql
 COPY src/config ./src/config
 COPY src/types/ocs.ts ./src/types/ocs.ts
 COPY src/lib/equipmentRequests.ts ./src/lib/equipmentRequests.ts
+COPY src/utils/privacy.ts ./src/utils/privacy.ts
+COPY src/utils/crypto.ts ./src/utils/crypto.ts
 
 # Pasta das cópias de segurança (montada como volume no docker-compose)
 RUN mkdir -p /app/backups && chown node:node /app/backups
