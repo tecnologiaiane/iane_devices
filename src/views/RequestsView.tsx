@@ -8,7 +8,10 @@ import { Modal } from '../components/Modal';
 import { StatusBadge } from '../components/StatusBadge';
 import { Button } from '../components/button';
 import { DataTable, type DataTableColumn } from '../components/DataTable';
-import { FilterDropdown, FilterField, FilterTrigger } from '../components/FilterDropdown';
+import { FilterDropdown, FilterTrigger } from '../components/FilterDropdown';
+import { SearchableSelect, type SearchableOption } from '../components/SearchableSelect';
+import { fieldClass } from '../components/field';
+import { deliveryLimits, maskDeliveryCpf, validateDeliveryFields } from '../config/requestDelivery';
 import { formatDate, formatDateTime } from '../utils/formatters';
 import { toDateInputValue } from '../utils/dates';
 import { useToast } from '../components/ToastProvider';
@@ -23,9 +26,10 @@ import {
   Eye,
 } from 'lucide-react';
 
-type RequestFlow = 'devolucao' | 'transferencia' | 'troca';
+type RequestFlow = 'entrega' | 'devolucao' | 'transferencia' | 'troca';
 
 const FLOW_OPTIONS: { flow: RequestFlow; label: RequestType }[] = [
+  { flow: 'entrega', label: 'Entrega' },
   { flow: 'devolucao', label: 'Devolução' },
   { flow: 'transferencia', label: 'Transferência' },
   { flow: 'troca', label: 'Substituição' },
@@ -60,21 +64,22 @@ function storedDeviceModel(data: Record<string, any>, nameKey: string, idKey: st
 
 function getRequestDetails(request: RequestRecord): string[] {
   const data = request.data || {};
+  if (request.type === 'Entrega') {
+    const cpf = maskDeliveryCpf(data.cpf);
+    return [
+      data.employeeName, cpf && `CPF: ${cpf}`, data.position, data.department,
+      data.deliveryDate && `Data de entrega: ${formatDate(data.deliveryDate)}`,
+      data.isNewLine === 'Sim' ? 'Linha nova' : data.lineNumber,
+      data.lineCarrier && `Operadora: ${data.lineCarrier}`,
+      data.notes && `Observações: ${data.notes}`,
+    ].filter(Boolean);
+  }
   if (data.integration?.managed) {
     return [
       requestCollaborator(request), requestEquipment(request),
       data.destinationCollaboratorName && `Colaborador de destino: ${data.destinationCollaboratorName}`,
       data.reason && `Motivo: ${data.reason}`,
       data.notes && `Observações: ${data.notes}`,
-    ].filter(Boolean);
-  }
-  if (request.type === 'Entrega') {
-    return [
-      data.employeeName,
-      data.position,
-      data.deliveryDate && `Data de entrega: ${formatDate(data.deliveryDate)}`,
-      data.isNewLine === 'Sim' ? 'Linha nova' : data.lineNumber,
-      data.lineCarrier && `Operadora: ${data.lineCarrier}`,
     ].filter(Boolean);
   }
   if (request.type === 'Devolução') {
@@ -345,7 +350,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({ currentUser }) => {
               onChange={(event) => { setSearch(event.target.value); setCurrentPage(1); }}
               aria-label="Buscar solicitações"
               placeholder="Buscar solicitações..."
-              className="w-full h-9 pl-9 pr-3 text-xs field"
+              className={`w-full h-9 pl-9 pr-3 text-xs ${fieldClass}`}
             />
           </div>}
           {readAllowed && (
@@ -354,18 +359,19 @@ export const RequestsView: React.FC<RequestsViewProps> = ({ currentUser }) => {
             </Button>
           )}
           {createAllowed && <div className="relative shrink-0" ref={menuRef}>
-            <Button variant="primary" size="sm" aria-haspopup="menu" aria-expanded={menuOpen} onClick={() => setMenuOpen((open) => !open)} className="flex items-center gap-1.5">
-              <Plus className="w-3.5 h-3.5" /> Nova solicitação <ChevronDown className="w-3.5 h-3.5" />
-            </Button>
+            <button type="button" aria-haspopup="menu" aria-expanded={menuOpen} onClick={() => setMenuOpen((open) => !open)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 radius-lg text-xs font-medium text-brand-blue-action bg-surface-subtle border border-border-subtle hover:bg-surface-card transition-colors">
+              <Plus className="w-3.5 h-3.5" /> Nova solicitação <ChevronDown className="w-3 h-3" />
+            </button>
             {menuOpen && (
-              <div role="menu" className="absolute right-0 z-20 mt-1 w-56 overflow-hidden radius-lg border border-border-subtle bg-surface-card py-1 shadow-md">
+              <div role="menu" className="absolute right-0 mt-1 w-44 bg-surface-card border border-border-subtle shadow-lg z-20 py-1 text-left">
                 {FLOW_OPTIONS.map((option) => (
                   <button
                     key={option.flow}
                     type="button"
                     role="menuitem"
                     onClick={() => { setMenuOpen(false); setActiveFlow(option.flow); }}
-                    className="block w-full px-3 py-2 text-xs text-text-primary hover:bg-surface-subtle transition-colors text-left"
+                    className="w-full px-3 py-2 text-xs font-medium text-text-primary hover:bg-surface-subtle transition-colors text-left"
                   >
                     {option.label}
                   </button>
@@ -447,7 +453,7 @@ export const RequestsView: React.FC<RequestsViewProps> = ({ currentUser }) => {
                   type="date"
                   value={startDate}
                   onChange={(e) => { setStartDate(e.target.value); setCurrentPage(1); }}
-                  className="w-full h-9 text-xs field px-2.5 py-1.5 font-code"
+                  className={`w-full h-9 text-xs ${fieldClass} px-2.5 py-1.5 font-code`}
                 />
               </div>
               <div className="space-y-1">
@@ -456,24 +462,17 @@ export const RequestsView: React.FC<RequestsViewProps> = ({ currentUser }) => {
                   type="date"
                   value={endDate}
                   onChange={(e) => { setEndDate(e.target.value); setCurrentPage(1); }}
-                  className="w-full h-9 text-xs field px-2.5 py-1.5 font-code"
+                  className={`w-full h-9 text-xs ${fieldClass} px-2.5 py-1.5 font-code`}
                 />
               </div>
             </FilterDropdown>
             <div className="flex items-center gap-2">
-              <label className="text-[11px] text-text-muted">Por página:</label>
-              <select
-                value={pageSize}
-                onChange={(e) => {
-                  setPageSize(Number(e.target.value));
-                  setCurrentPage(1);
-                }}
-                className="w-auto h-9 text-[11px] field px-2 py-1 font-medium"
-              >
-                {pageSizes.map((size) => (
-                  <option key={size} value={size}>{size}</option>
-                ))}
-              </select>
+              <label htmlFor="requests-page-size" className="text-[11px] text-text-muted">Por página</label>
+              <div className="w-20">
+                <SearchableSelect id="requests-page-size" value={String(pageSize)} placeholder="Por página"
+                  onChange={(value) => { setPageSize(Number(value)); setCurrentPage(1); }}
+                  options={pageSizes.map((size) => ({ value: String(size), label: String(size) }))} />
+              </div>
             </div>
           </div>
         </div>}
@@ -580,7 +579,7 @@ export const RequestDetailsModal: React.FC<RequestDetailsModalProps> = ({
           </div>
           <div>
             <span className="text-text-muted block">Código</span>
-            <span className="font-code text-text-primary">{request.id}</span>
+            <span className="font-code text-text-primary break-all">{request.id}</span>
           </div>
         </div>
 
@@ -644,9 +643,33 @@ function RequestProgress({ request }: { request: RequestRecord }) {
 }
 
 type OptionData = {
-  collaborators: { id: string; fullName: string; department: string; active: boolean }[];
-  devices: { id: string; assetTag: string; brand: string; model: string; imei?: string; currentCollaboratorId: string }[];
+  collaborators?: { id: string; fullName: string; department: string; active: boolean }[];
+  devices?: { id: string; assetTag: string; brand: string; model: string; imei?: string; currentCollaboratorId: string }[];
+  departments?: { id: string; name: string }[];
+  lines?: { id: string; phoneNumber: string; carrier: string }[];
 };
+
+const formLabel = 'block text-xs font-medium text-text-muted mb-1.5';
+const formInput = `${fieldClass} h-10 px-3 py-2`;
+
+function FilterField({ label, value, onChange, options }: {
+  label: string; value: string; onChange: (value: string) => void; options: SearchableOption[];
+}) {
+  const id = useId();
+  return (
+    <div>
+      <label className={formLabel} htmlFor={id}>{label}</label>
+      <SearchableSelect id={id} value={value} onChange={onChange} placeholder="Todos"
+        options={[{ value: 'todos', label: 'Todos' }, ...options]} />
+    </div>
+  );
+}
+
+const initialRequestFields = {
+  employeeName: '', cpf: '', position: '', department: '', deliveryDate: '', isNewLine: '', lineId: '',
+  collaboratorId: '', deviceId: '', destinationCollaboratorId: '', reason: '', notes: '',
+};
+type RequestField = keyof typeof initialRequestFields;
 
 function IntegratedRequestForm({ flow, onClose, onCreated }: {
   flow: RequestFlow;
@@ -654,44 +677,62 @@ function IntegratedRequestForm({ flow, onClose, onCreated }: {
   onCreated: (request: RequestRecord) => void;
 }) {
   const type = FLOW_OPTIONS.find((option) => option.flow === flow)!.label;
-  const fields = useId();
+  const isDelivery = flow === 'entrega';
+  const fieldPrefix = useId();
   const [requestKey] = useState(() =>
     Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join(''),
   );
   const [options, setOptions] = useState<OptionData>();
   const [loading, setLoading] = useState(true);
-  const [collaboratorId, setCollaborator] = useState('');
-  const [deviceId, setDevice] = useState('');
-  const [destinationCollaboratorId, setDestination] = useState('');
-  const [reason, setReason] = useState('');
-  const [notes, setNotes] = useState('');
+  const [fields, setFields] = useState(initialRequestFields);
+  const [fieldErrors, setFieldErrors] = useState<Partial<Record<RequestField, string>>>({});
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     let mounted = true;
-    apiClient.get<OptionData>('/api/requests/options')
+    apiClient.get<OptionData>('/api/requests/options', isDelivery ? { type } : undefined)
       .then((response) => {
         if (!mounted) return;
         if (response.success && response.data) setOptions(response.data);
-        else setError(response.message || 'Não foi possível carregar os equipamentos.');
+        else setError(response.message || 'Não foi possível carregar os dados da solicitação.');
       })
-      .catch(() => { if (mounted) setError('Não foi possível carregar os equipamentos.'); })
+      .catch(() => { if (mounted) setError('Não foi possível carregar os dados da solicitação.'); })
       .finally(() => { if (mounted) setLoading(false); });
     return () => { mounted = false; };
-  }, []);
+  }, [isDelivery, type]);
+
+  function change(key: RequestField, value: string, reset: Partial<typeof initialRequestFields> = {}) {
+    setFields((previous) => ({ ...previous, ...reset, [key]: value }));
+    setFieldErrors((previous) => ({ ...previous, [key]: undefined }));
+  }
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     if (saving) return;
-    setSaving(true);
+    const { employeeName, cpf, position, department, deliveryDate, isNewLine, lineId,
+      collaboratorId, deviceId, destinationCollaboratorId, reason, notes } = fields;
+    const data = isDelivery
+      ? { employeeName, cpf, position, department, deliveryDate, isNewLine, lineId, notes }
+      : { collaboratorId, deviceId, destinationCollaboratorId, reason, notes };
+    const errors: Partial<Record<RequestField, string>> = isDelivery ? validateDeliveryFields(fields) : {};
+    if (!isDelivery) {
+      if (!collaboratorId) errors.collaboratorId = 'Selecione o colaborador responsável.';
+      if (!deviceId) errors.deviceId = 'Selecione um aparelho vinculado.';
+      if (flow === 'transferencia' && !destinationCollaboratorId) errors.destinationCollaboratorId = 'Selecione o novo responsável.';
+      if (reason.trim().length < 5) errors.reason = 'Informe um motivo com pelo menos 5 caracteres.';
+    }
+    setFieldErrors(errors);
     setError('');
+    if (Object.keys(errors).length > 0) return;
+
+    setSaving(true);
     try {
-      const result = await dataService.createRequest(
-        type, { collaboratorId, deviceId, destinationCollaboratorId, reason, notes }, requestKey,
-      );
+      const result = await dataService.createRequest(type, data, requestKey);
       if (result.success && result.request) onCreated(result.request);
-      else setError(result.message);
+      else if (isDelivery && result.message === 'Selecione uma linha disponível.') {
+        setFieldErrors({ lineId: result.message });
+      } else setError(result.message);
     } catch {
       setError('Não foi possível enviar. Tente novamente.');
     } finally {
@@ -699,86 +740,69 @@ function IntegratedRequestForm({ flow, onClose, onCreated }: {
     }
   }
 
-  const devices = options?.devices.filter((device) => device.currentCollaboratorId === collaboratorId) ?? [];
-  const owners = new Set(options?.devices.map((device) => device.currentCollaboratorId));
-  const collaborators = options?.collaborators.filter((collaborator) => owners.has(collaborator.id)) ?? [];
-  const destinations = options?.collaborators.filter((collaborator) => collaborator.active && collaborator.id !== collaboratorId) ?? [];
+  const owners = new Set(options?.devices?.map((device) => device.currentCollaboratorId));
+  const collaborators = options?.collaborators ?? [];
+  const collaboratorOptions = (users: typeof collaborators) => users.map((user) => ({
+    value: user.id, label: [user.fullName, user.department].filter(Boolean).join(' · '),
+  }));
+  const devices = options?.devices?.filter((device) => device.currentCollaboratorId === fields.collaboratorId) ?? [];
+  const inputProps = (key: RequestField) => ({
+    id: fieldPrefix + '-' + key, 'aria-invalid': !!fieldErrors[key],
+    'aria-describedby': fieldErrors[key] ? fieldPrefix + '-' + key + '-error' : undefined,
+  });
+  const field = (key: RequestField, label: string, control: React.ReactNode, required = true) => (
+    <div>
+      <label className={formLabel} htmlFor={inputProps(key).id}>
+        {label}{required && <span className="text-status-danger-fg"> *</span>}
+      </label>
+      {control}
+      {fieldErrors[key] && <p id={inputProps(key)['aria-describedby']} role="alert" className="mt-1 text-xs text-status-danger-fg">{fieldErrors[key]}</p>}
+    </div>
+  );
+  const input = (key: RequestField, label: string, props?: React.InputHTMLAttributes<HTMLInputElement>) =>
+    field(key, label, <input {...props} {...inputProps(key)} required className={formInput} value={fields[key]}
+      onChange={(event) => change(key, event.target.value)} />);
+  const select = (key: RequestField, label: string, choices: SearchableOption[], placeholder: string,
+    disabled = false, reset?: Partial<typeof initialRequestFields>) =>
+    field(key, label, <SearchableSelect {...inputProps(key)} value={fields[key]} options={choices} placeholder={placeholder}
+      disabled={disabled} onChange={(value) => change(key, value, reset)} />);
 
   return (
-    <Modal isOpen onClose={() => { if (!saving) onClose(); }} title={type} subtitle="Aprovação pelo sistema de chamados" maxWidth="lg">
-      {loading && <ScreenLoading label="Carregando equipamentos" />}
+    <Modal isOpen onClose={() => { if (!saving) onClose(); }} title="Nova solicitação" subtitle={type} maxWidth="4xl">
+      {loading && <ScreenLoading label="Carregando dados da solicitação" />}
       {error && <p role="alert" className="mb-3 text-xs text-status-danger-fg">{error}</p>}
       {!loading && options && (
-        <form onSubmit={submit} className="space-y-4 text-xs">
-          <div className="space-y-1">
-            <label htmlFor={fields + '-owner'}>Colaborador responsável</label>
-            <select
-              id={fields + '-owner'}
-              required
-              value={collaboratorId}
-              onChange={(event) => {
-                setCollaborator(event.target.value);
-                setDevice('');
-                setDestination('');
-              }}
-              className="field w-full h-9"
-            >
-              <option value="">Selecionar colaborador</option>
-              {collaborators.map((collaborator) => (
-                <option key={collaborator.id} value={collaborator.id}>{collaborator.fullName} · {collaborator.department}</option>
-              ))}
-            </select>
+        <form noValidate onSubmit={submit} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {isDelivery ? <>
+              {input('employeeName', 'Nome do funcionário', { maxLength: deliveryLimits.employeeName })}
+              {input('cpf', 'CPF', { type: 'password', inputMode: 'numeric', autoComplete: 'off', maxLength: 14 })}
+              {input('position', 'Cargo', { maxLength: deliveryLimits.position })}
+              {select('department', 'Departamento', (options.departments ?? []).map(({ name }) => ({ value: name, label: name })), 'Selecione o departamento')}
+              {input('deliveryDate', 'Data de entrega desejada', { type: 'date' })}
+              {select('isNewLine', 'Linha nova?', ['Sim', 'Não'].map((value) => ({ value, label: value })), 'Selecione Sim ou Não', false, { lineId: '' })}
+              {fields.isNewLine === 'Não' && select('lineId', 'Linha disponível', (options.lines ?? []).map((line) => ({
+                value: line.id, label: [line.phoneNumber, line.carrier].filter(Boolean).join(' · '), phoneSearch: line.phoneNumber,
+              })), 'Selecione a linha')}
+            </> : <>
+              {select('collaboratorId', 'Colaborador responsável', collaboratorOptions(collaborators.filter((user) => owners.has(user.id))),
+                'Selecione o colaborador', false, { deviceId: '', destinationCollaboratorId: '' })}
+              {select('deviceId', 'Equipamento', devices.map((device) => ({
+                value: device.id, label: [device.assetTag || device.imei || device.id, [device.brand, device.model].filter(Boolean).join(' ')].filter(Boolean).join(' · '),
+              })), 'Selecione o aparelho', !fields.collaboratorId)}
+              {flow === 'transferencia' && select('destinationCollaboratorId', 'Novo responsável',
+                collaboratorOptions(collaborators.filter((user) => user.active && user.id !== fields.collaboratorId)),
+                'Selecione o colaborador', !fields.collaboratorId)}
+            </>}
           </div>
-          <div className="space-y-1">
-            <label htmlFor={fields + '-device'}>Equipamento</label>
-            <select
-              id={fields + '-device'}
-              required
-              disabled={!collaboratorId}
-              value={deviceId}
-              onChange={(event) => setDevice(event.target.value)}
-              className="field w-full h-9"
-            >
-              <option value="">Selecionar equipamento</option>
-              {devices.map((device) => (
-                <option key={device.id} value={device.id}>
-                  {device.assetTag || device.imei || device.id} · {device.brand} {device.model}
-                </option>
-              ))}
-            </select>
-          </div>
-          {flow === 'transferencia' && (
-            <div className="space-y-1">
-              <label htmlFor={fields + '-destination'}>Novo responsável</label>
-              <select
-                id={fields + '-destination'}
-                required
-                disabled={!collaboratorId}
-                value={destinationCollaboratorId}
-                onChange={(event) => setDestination(event.target.value)}
-                className="field w-full h-9"
-              >
-                <option value="">Selecionar colaborador</option>
-                {destinations.map((collaborator) => (
-                  <option key={collaborator.id} value={collaborator.id}>{collaborator.fullName} · {collaborator.department}</option>
-                ))}
-              </select>
-            </div>
-          )}
-          <label className="block space-y-1">
-            <span>Motivo</span>
-            <textarea required minLength={5} maxLength={1500} value={reason} onChange={(event) => setReason(event.target.value)} rows={3} className="field w-full p-2" />
-          </label>
-          <label className="block space-y-1">
-            <span>Observações</span>
-            <textarea maxLength={1500} value={notes} onChange={(event) => setNotes(event.target.value)} rows={2} className="field w-full p-2" />
-          </label>
-          {flow === 'troca' && <p className="text-text-muted">O equipamento substituto será definido pela TI.</p>}
-          <div className="flex justify-end gap-2 border-t border-border-subtle pt-3">
-            <Button type="button" variant="ghost" onClick={onClose} disabled={saving}>Cancelar</Button>
-            <Button type="submit" variant="primary" disabled={saving || !collaboratorId || !deviceId}>
-              {saving ? 'Enviando…' : 'Enviar solicitação'}
-            </Button>
+          {!isDelivery && field('reason', 'Motivo', <textarea {...inputProps('reason')} required maxLength={1500} value={fields.reason}
+            onChange={(event) => change('reason', event.target.value)} rows={3} className={`${fieldClass} h-24 px-3 py-2`} />)}
+          {field('notes', 'Observações gerais (opcional)', <textarea {...inputProps('notes')} maxLength={deliveryLimits.notes} value={fields.notes}
+            onChange={(event) => change('notes', event.target.value)} rows={2} className={`${fieldClass} h-24 px-3 py-2`} />, false)}
+          {flow === 'troca' && <p className="text-xs text-text-muted">O equipamento substituto será definido pela TI.</p>}
+          <div className="flex flex-wrap justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" className="h-auto px-4 py-2 text-sm font-semibold" onClick={onClose} disabled={saving}>Cancelar</Button>
+            <Button type="submit" variant="primary" className="h-auto px-4 py-2 text-sm font-semibold" disabled={saving}>{saving ? 'Enviando…' : 'Enviar solicitação'}</Button>
           </div>
         </form>
       )}

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { canCreateRequests, canReadRequests } from '../src/config/requestAccess';
+import { maskDeliveryCpf, parseDeliveryCpf, validateDeliveryFields } from '../src/config/requestDelivery';
 import { canAccessModule, canReadSharedData } from '../src/config/moduleAccess';
 import { parseTicketProgress, requestTicketProgress, ticketPortalLink, TicketSyncError } from '../src/lib/equipmentRequests';
 
@@ -14,6 +15,22 @@ const wire = {
   checklistCompleted: 2,
   rejectionReason: null,
 };
+
+test('Entrega valida os dígitos do CPF e nunca mostra o valor integral', () => {
+  assert.equal(parseDeliveryCpf('529.982.247-25'), '52998224725');
+  for (const invalid of ['52998224726', '11111111111', '5299822472', 'x52998224725']) {
+    assert.equal(parseDeliveryCpf(invalid), undefined);
+  }
+  assert.equal(maskDeliveryCpf('52998224725'), '529.***.**-25');
+  assert.equal(maskDeliveryCpf('529.***.**-25'), '529.***.**-25');
+  assert.equal(maskDeliveryCpf('CPF legado inválido'), '***');
+  const fields = {
+    employeeName: 'Funcionário Teste', cpf: '529.982.247-25', position: 'Analista', department: 'TI',
+    deliveryDate: '2028-02-29', isNewLine: 'Sim',
+  };
+  assert.deepEqual(validateDeliveryFields(fields), {});
+  assert.deepEqual(Object.keys(validateDeliveryFields({ ...fields, deliveryDate: '2027-02-29', isNewLine: 'Não' })), ['deliveryDate', 'lineId']);
+});
 
 test('as permissões de consulta e abertura são independentes', () => {
   assert.equal(canCreateRequests(['all', 'solicitacoes']), false);

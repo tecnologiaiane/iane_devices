@@ -28,10 +28,13 @@ test('solicitações com PostgreSQL preservam escopo, custódia e histórico dur
   const legacyId = 'req-legacy-' + suffix;
   const legacyReturnId = 'req-return-' + suffix;
   const movementId = 'req-movement-' + suffix;
+  const lineId = 'req-line-' + suffix;
+  const usedLineId = 'req-used-line-' + suffix;
   const ticketToken = 'test-token-' + 'x'.repeat(32);
   const tickets = new Map<string, { ticketId: number; publicId: string; externalId: string; type: string }>();
   const posted: string[] = [];
   const postedEmails: string[] = [];
+  const postedBodies = new Map<string, string>();
   let mode: 'offline' | 'pending' | 'completed' | 'rejected' = 'offline';
   let requesterId: string | undefined;
   let readerId: string | undefined;
@@ -50,12 +53,13 @@ test('solicitações com PostgreSQL preservam escopo, custódia e histórico dur
       const input = JSON.parse(Buffer.concat(chunks).toString());
       externalId = input.externalId;
       posted.push(externalId);
+      postedBodies.set(externalId, JSON.stringify(input));
       postedEmails.push(input.requesterEmail);
       if (!tickets.has(externalId) && input.requesterEmail !== 'requests@example.com') {
         res.writeHead(403).end();
         return;
       }
-      if (!input.description.includes('Motivo:')) {
+      if (!input.description.includes(input.type === 'Entrega' ? 'Funcionário:' : 'Motivo:')) {
         res.writeHead(400).end();
         return;
       }
@@ -98,6 +102,7 @@ test('solicitações com PostgreSQL preservam escopo, custódia e histórico dur
     }
     if (readerId) await db.query('DELETE FROM system_users WHERE id = $1', [readerId]);
     await db.query('DELETE FROM movements WHERE id = $1', [movementId]);
+    await db.query('DELETE FROM phone_lines WHERE id IN ($1, $2)', [lineId, usedLineId]);
     await db.query('DELETE FROM devices WHERE id = $1', [deviceId]);
     await db.query('DELETE FROM collaborators WHERE id IN ($1, $2)', [ownerId, destinationId]);
     await db.end();
@@ -176,7 +181,7 @@ test('solicitações com PostgreSQL preservam escopo, custódia e histórico dur
 
   const data = { collaboratorId: ownerId, deviceId, reason: 'Motivo de teste', notes: 'Observações registradas' };
   const requestKey = randomBytes(16).toString('hex');
-  const post = (type: string, fields: typeof data & { destinationCollaboratorId?: string } = data, key = requestKey) =>
+  const post = (type: string, fields: Record<string, unknown> = data, key = requestKey) =>
     api('/requests', 'POST', token, { type, data: fields, requestKey: key });
   assert.equal((await post('Entrega')).status, 400);
   assert.equal((await post('Devolução', { ...data, collaboratorId: destinationId })).status, 400);
@@ -227,6 +232,56 @@ test('solicitações com PostgreSQL preservam escopo, custódia e histórico dur
   assert.equal((await post('Substituição', data, randomBytes(16).toString('hex'))).status, 201);
   assert.equal((await post('Transferência', { ...data, destinationCollaboratorId: destinationId }, randomBytes(16).toString('hex'))).status, 201);
   assert.deepEqual([...tickets.values()].map((item) => item.type), ['Devolução', 'Substituição', 'Transferência']);
+
+  await t.test('Entrega sem colaborador, CPF restrito e reenvio idempotente', async () => {
+    await db.query(`INSERT INTO phone_lines (id, phone_number, operator, status, current_collaborator_id)
+      VALUES ($1, '11900000001', 'Vivo', 'Disponível', NULL),
+             ($2, '11900000002', 'Vivo', 'Disponível', $3)`, [lineId, usedLineId, ownerId]);
+    const options = await api('/requests/options?type=Entrega', 'GET', token);
+    assert.equal(options.status, 200);
+    assert.ok(options.body.data.lines.some((line: { id: string }) => line.id === lineId));
+    assert.ok(!options.body.data.lines.some((line: { id: string }) => line.id === usedLineId));
+    const cpf = '52998224725';
+    const fields = {
+      employeeName: 'Funcionário sem cadastro', cpf, position: 'Analista',
+      department: options.body.data.departments[0].name,
+      deliveryDate: '2027-01-15', isNewLine: 'Não', lineId,
+      notes: 'O CPF 529.982.247-25 deve ficar restrito ao cadastro.',
+    };
+    const key = randomBytes(16).toString('hex');
+    assert.equal((await post('Entrega', { ...fields, cpf: '11111111111' }, key)).status, 400);
+    assert.equal((await post('Entrega', { ...fields, deliveryDate: '2027-02-30' }, key)).status, 400);
+    assert.equal((await post('Entrega', { ...fields, lineId: usedLineId }, key)).status, 400);
+    mode = 'offline';
+    const pending = await post('Entrega', fields, key);
+    mode = 'pending';
+    assert.equal(pending.status, 201, JSON.stringify(pending.body));
+    const delivery = pending.body.data;
+    assert.equal(delivery.status, 'Aguardando integração');
+    assert.equal(delivery.data.cpf, '529.***.**-25');
+    assert.equal(delivery.data.employeeName, fields.employeeName);
+    assert.equal(delivery.data.lineNumber, '11900000001');
+    assert.equal(delivery.data.lineCarrier, 'Vivo');
+    assert.doesNotMatch(JSON.stringify(delivery), /52998224725|529\.982\.247-25/);
+    const saved = await db.query('SELECT data FROM movement_requests WHERE id = $1', [delivery.id]);
+    assert.equal(saved.rows[0].data.cpf, cpf);
+    assert.doesNotMatch(postedBodies.get(delivery.id)!, /cpf"\s*:|52998224725|529\.982\.247-25/i);
+    const audit = await db.query('SELECT * FROM audit_logs WHERE entity_id = $1', [delivery.id]);
+    assert.doesNotMatch(JSON.stringify(audit.rows), /52998224725|529\.982\.247-25/);
+    await db.query("UPDATE movement_requests SET data = data #- '{integration,lastAttempt}' WHERE id = $1", [delivery.id]);
+    const retry = await post('Entrega', fields, key);
+    assert.equal(retry.status, 200);
+    assert.equal(retry.body.data.id, delivery.id);
+    assert.equal(retry.body.data.status, 'Pendente de aprovação');
+    assert.equal(retry.body.data.data.integration.ticketId, tickets.get(delivery.id)?.ticketId);
+    assert.equal(posted.filter((entry) => entry === delivery.id).length, 2);
+    assert.equal((await db.query('SELECT id FROM movement_requests WHERE id = $1', [delivery.id])).rowCount, 1);
+    assert.equal((await db.query('SELECT current_collaborator_id FROM phone_lines WHERE id = $1', [lineId])).rows[0].current_collaborator_id, null);
+    const newLine = await post('Entrega', { ...fields, isNewLine: 'Sim', lineId: '' }, randomBytes(16).toString('hex'));
+    assert.equal(newLine.status, 201);
+    assert.equal(newLine.body.data.data.isNewLine, 'Sim');
+    assert.equal(newLine.body.data.data.lineNumber, undefined);
+  });
   assert.equal((await db.query('SELECT current_collaborator_id FROM devices WHERE id = $1', [deviceId])).rows[0].current_collaborator_id, ownerId);
   assert.equal((await db.query('SELECT id FROM movements WHERE device_id = $1', [deviceId])).rowCount, 0);
   assert.equal((await db.query("SELECT id FROM audit_logs WHERE entity_id = $1 AND action = 'CRIAR'", [id])).rowCount, 1);
@@ -280,7 +335,7 @@ test('solicitações com PostgreSQL preservam escopo, custódia e histórico dur
     assert.equal(initial.status, 201, JSON.stringify(initial.body));
     const retryId = initial.body.data.id;
     assert.equal(initial.body.data.status, 'Aguardando integração');
-    assert.match(initial.body.data.data.integration.syncError, /solicitante precisa estar ativo/);
+    assert.match(initial.body.data.data.integration.syncError, /única conta ativa vinculada/);
     assert.equal(tickets.has(retryId), false);
 
     const corrected = await api('/users/' + requesterId, 'PUT', adminToken, { email: 'requests@example.com' });

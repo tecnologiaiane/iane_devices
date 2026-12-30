@@ -18,6 +18,7 @@ import { promises as fs } from 'fs';
 import { requestTicketProgress, ticketPortalLink, TicketSyncError, type TicketOpening } from './src/lib/equipmentRequests';
 import type { RequestIntegration, RequestRecord } from './src/types';
 import { canViewAllRequests, canCreateRequests, canReadRequests, canDecideLegacyRequests, isLegacyRequest } from './src/config/requestAccess';
+import { maskDeliveryCpf, parseDeliveryCpf, validateDeliveryFields } from './src/config/requestDelivery';
 import { SHARED_READ_PERMISSIONS } from './src/config/moduleAccess';
 import { USER_ROLES, parseUserRole, isPrivilegedUserRole } from './src/config/userRoles';
 
@@ -176,13 +177,18 @@ function correlationId(): string {
   return randomBytes(8).toString('hex');
 }
 
-app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
+function isRequestSubmission(req: Request): boolean {
+  return req.method === 'POST' && /^\/api\/requests\/?$/i.test(req.path);
+}
+
+app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
   const cid = correlationId();
-  console.error(`❌ [CORRELATION_ID=${cid}] ${err?.stack || err?.message || String(err)}`);
   const status = err?.status || err?.statusCode || 500;
+  const sensitive = isRequestSubmission(req);
+  console.error(`❌ [CORRELATION_ID=${cid}] ${sensitive ? 'Falha ao processar solicitação, HTTP ' + status : err?.stack || err?.message || String(err)}`);
   res.status(status).json({
     success: false,
-    message: status === 500 ? 'Erro interno do servidor.' : err?.message || 'Erro ao processar a requisição.',
+    message: status === 500 ? 'Erro interno do servidor.' : (!sensitive && err?.message) || 'Erro ao processar a requisição.',
     correlationId: cid,
   });
 });
@@ -1817,6 +1823,9 @@ function mapRequestRow(row: any) {
   const createdAt = row.createdAt instanceof Date ? row.createdAt.toISOString() : String(row.createdAt || '');
   const decidedAt = row.decidedAt instanceof Date ? row.decidedAt.toISOString() : row.decidedAt || undefined;
   const safeData = row.data && typeof row.data === 'object' ? { ...row.data } : {};
+  if (row.type === 'Entrega' && typeof safeData.cpf === 'string') {
+    safeData.cpf = maskDeliveryCpf(safeData.cpf);
+  }
   if (safeData.integration?.managed) {
     const { ticketId, publicId, updatedAt, checklist, completionObservedAt, history, syncError } = safeData.integration;
     safeData.integration = {
@@ -1855,7 +1864,9 @@ function route(fn: (req: Request, res: Response) => Promise<any>) {
     try {
       await fn(req, res);
     } catch (err: any) {
-      const { status, message } = toHttpError(err);
+      const { status, message: detail } = toHttpError(err);
+      const message = isRequestSubmission(req) && !(err instanceof HttpError)
+        ? 'Não foi possível gravar a solicitação.' : detail;
       console.error(`⚠️ [${req.method} ${req.path}] ${status}: ${message}`);
       if (!res.headersSent) res.status(status).json({ success: false, message, error: message });
     }
@@ -3054,12 +3065,54 @@ app.delete('/api/collaborators/:id', requirePermission('colaboradores_edit'), as
 });
 
 // Novas solicitações usam o fluxo de Chamados. O histórico legado permanece consultável.
-const integratedTypes = ['Devolução', 'Substituição', 'Transferência'] as const;
+const integratedTypes = ['Devolução', 'Substituição', 'Transferência', 'Entrega'] as const;
 const terminalRequestStatuses = ['Concluída', 'Recusada', 'Cancelada'];
 const requestColumns = `id, request_type as type, created_by_id as "requesterId",
   requester_name as "requesterName", created_at as "createdAt", status, data,
   decided_by_id as "decidedById", decided_by_name as "decidedByName", decided_at as "decidedAt",
   rejection_reason as "rejectionReason", movement_ids as "movementIds"`;
+
+const availableDeliveryLine = `status = $1
+  AND NULLIF(current_collaborator_id, '') IS NULL AND NULLIF(current_device_id, '') IS NULL`;
+
+function deliveryLineStatus(catalogs: CatalogRecord): string {
+  return catalogs.lineStatuses.find((item) => item.id === 'line-status-available')?.name || 'Disponível';
+}
+
+async function prepareDeliveryRequest(client: pg.PoolClient, input: Record<string, any>) {
+  const errors = validateDeliveryFields(input);
+  const error = Object.values(errors)[0];
+  if (error) throw new HttpError(400, error);
+  const cpf = parseDeliveryCpf(input.cpf)!;
+  const cpfPattern = new RegExp([...cpf].join('[\\s.-]*'), 'g');
+  const redact = (value: string) => value.trim().replace(cpfPattern, '[CPF omitido]');
+  const catalogs = await getCatalogsFromDb(client);
+  const departmentName = input.department.trim();
+  if (!catalogs.departments.some((item) => item.name === departmentName)) {
+    throw new HttpError(400, 'Selecione um departamento cadastrado.');
+  }
+  const data: Record<string, unknown> = {
+    employeeName: redact(input.employeeName), cpf, position: redact(input.position),
+    department: redact(departmentName), deliveryDate: input.deliveryDate,
+    isNewLine: input.isNewLine, notes: redact(input.notes || ''),
+  };
+  const description = [
+    'Solicitação: Entrega', 'Funcionário: ' + data.employeeName, 'Cargo: ' + data.position,
+    'Departamento: ' + data.department, 'Data desejada: ' + data.deliveryDate,
+    'Linha nova: ' + data.isNewLine,
+  ];
+  if (input.isNewLine === 'Não') {
+    const [line] = (await client.query(
+      `SELECT id, phone_number, operator FROM phone_lines WHERE ${availableDeliveryLine} AND id = $2 FOR SHARE`,
+      [deliveryLineStatus(catalogs), input.lineId],
+    )).rows;
+    if (!line) throw new HttpError(400, 'Selecione uma linha disponível.');
+    Object.assign(data, { lineId: line.id, lineNumber: redact(line.phone_number), lineCarrier: redact(line.operator || '') });
+    description.push('Linha disponível: ' + data.lineNumber + ' · ' + data.lineCarrier);
+  }
+  if (data.notes) description.push('Observações: ' + data.notes);
+  return { data, description };
+}
 
 type StoredRequestIntegration = RequestIntegration & Omit<TicketOpening, 'requesterEmail'> & {
   lastAttempt?: string;
@@ -3160,6 +3213,48 @@ async function synchronizeIntegratedRequest(
   }
 }
 
+async function prepareCustodyRequest(client: pg.PoolClient, type: string, input: Record<string, any>) {
+  const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
+  const notes = typeof input.notes === 'string' ? input.notes.trim() : '';
+  if (reason.length < 5 || reason.length > 1500 || notes.length > 1500 ||
+    (input.notes != null && typeof input.notes !== 'string') || reason.includes('\0') || notes.includes('\0')) {
+    throw new HttpError(400, 'Informe o motivo (5 a 1500 caracteres) e observações de até 1500 caracteres.');
+  }
+  const { collaboratorId, deviceId, destinationCollaboratorId } = input;
+  if (typeof collaboratorId !== 'string' || !collaboratorId || typeof deviceId !== 'string' || !deviceId) {
+    throw new HttpError(400, 'Selecione o colaborador responsável e o equipamento.');
+  }
+
+  const [owner] = (await client.query('SELECT id, name, department FROM collaborators WHERE id = $1 FOR SHARE', [collaboratorId])).rows;
+  const [device] = (await client.query(
+    'SELECT id, tag, brand, model, imei_1 FROM devices WHERE id = $1 AND current_collaborator_id = $2 FOR SHARE',
+    [deviceId, collaboratorId],
+  )).rows;
+  if (!owner || !device) throw new HttpError(400, 'Selecione um aparelho vinculado ao colaborador.');
+
+  const equipmentName = [device.brand, device.model].filter(Boolean).join(' ');
+  const data: MovementRequestRow['data'] = {
+    collaboratorId: owner.id, collaboratorName: owner.name, department: owner.department,
+    deviceId: device.id, deviceTag: device.tag, deviceName: equipmentName, imei: device.imei_1, reason, notes,
+  };
+  const description = [
+    'Solicitação: ' + type, 'Colaborador: ' + owner.name,
+    'Equipamento: ' + [device.tag || device.imei_1 || device.id, equipmentName].filter(Boolean).join(' · '),
+    'Motivo: ' + reason,
+  ];
+  if (type === 'Transferência') {
+    if (typeof destinationCollaboratorId !== 'string' || !destinationCollaboratorId || destinationCollaboratorId === owner.id) {
+      throw new HttpError(400, 'Selecione um destinatário diferente.');
+    }
+    const [destination] = (await client.query('SELECT id, name FROM collaborators WHERE id = $1 AND active IS TRUE FOR SHARE', [destinationCollaboratorId])).rows;
+    if (!destination) throw new HttpError(400, 'Selecione um colaborador de destino ativo.');
+    Object.assign(data, { destinationCollaboratorId: destination.id, destinationCollaboratorName: destination.name });
+    description.push('Novo responsável: ' + destination.name);
+  }
+  if (notes) description.push('Observações: ' + notes);
+  return { data, description };
+}
+
 async function createIntegratedRequest(req: Request, res: Response) {
   const user = (req as any).user;
   if (!pool || !isDbConnected) throw new HttpError(503, 'Banco de dados indisponível.');
@@ -3185,49 +3280,14 @@ async function createIntegratedRequest(req: Request, res: Response) {
   }
   const input = req.body?.data;
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new HttpError(400, 'Informe os dados da solicitação.');
-  const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
-  const notes = typeof input.notes === 'string' ? input.notes.trim() : '';
-  if (reason.length < 5 || reason.length > 1500 || notes.length > 1500 ||
-    (input.notes != null && typeof input.notes !== 'string') || reason.includes('\0') || notes.includes('\0')) {
-    throw new HttpError(400, 'Informe o motivo (5 a 1500 caracteres) e observações de até 1500 caracteres.');
-  }
-  const { collaboratorId, deviceId, destinationCollaboratorId } = input;
-  if (typeof collaboratorId !== 'string' || !collaboratorId || typeof deviceId !== 'string' || !deviceId) {
-    throw new HttpError(400, 'Selecione o colaborador responsável e o equipamento.');
-  }
-
   const client = await db.connect();
   let row: MovementRequestRow;
   let created: boolean;
   try {
     await client.query('BEGIN');
-    const [owner] = (await client.query('SELECT id, name, department FROM collaborators WHERE id = $1 FOR SHARE', [collaboratorId])).rows;
-    const [device] = (await client.query(
-      'SELECT id, tag, brand, model, imei_1 FROM devices WHERE id = $1 AND current_collaborator_id = $2 FOR SHARE',
-      [deviceId, collaboratorId],
-    )).rows;
-    if (!owner || !device) throw new HttpError(400, 'Selecione um aparelho vinculado ao colaborador.');
-
-    const equipmentName = [device.brand, device.model].filter(Boolean).join(' ');
-    const data: MovementRequestRow['data'] = {
-      collaboratorId: owner.id, collaboratorName: owner.name, department: owner.department,
-      deviceId: device.id, deviceTag: device.tag, deviceName: equipmentName, imei: device.imei_1, reason, notes,
-    };
-    const description = [
-      'Solicitação: ' + type, 'Colaborador: ' + owner.name,
-      'Equipamento: ' + [device.tag || device.imei_1 || device.id, equipmentName].filter(Boolean).join(' · '),
-      'Motivo: ' + reason,
-    ];
-    if (type === 'Transferência') {
-      if (typeof destinationCollaboratorId !== 'string' || !destinationCollaboratorId || destinationCollaboratorId === owner.id) {
-        throw new HttpError(400, 'Selecione um destinatário diferente.');
-      }
-      const [destination] = (await client.query('SELECT id, name FROM collaborators WHERE id = $1 AND active IS TRUE FOR SHARE', [destinationCollaboratorId])).rows;
-      if (!destination) throw new HttpError(400, 'Selecione um colaborador de destino ativo.');
-      Object.assign(data, { destinationCollaboratorId: destination.id, destinationCollaboratorName: destination.name });
-      description.push('Novo responsável: ' + destination.name);
-    }
-    if (notes) description.push('Observações: ' + notes);
+    const { data, description } = type === 'Entrega'
+      ? await prepareDeliveryRequest(client, input)
+      : await prepareCustodyRequest(client, type, input);
     const text = description.join('\n');
     if (text.length > 5000) throw new HttpError(400, 'Reduza o texto do motivo ou das observações.');
     data.integration = {
@@ -3258,9 +3318,18 @@ async function createIntegratedRequest(req: Request, res: Response) {
   });
 }
 
-app.get('/api/requests/options', requireRequestCreator, route(async (_req, res) => {
+app.get('/api/requests/options', requireRequestCreator, route(async (req, res) => {
   if (!integratedRequests) throw new HttpError(503, 'A abertura de solicitações está temporariamente desativada.');
   if (!pool || !isDbConnected) throw new HttpError(503, 'Banco de dados indisponível.');
+  if (req.query.type === 'Entrega') {
+    const catalogs = await getCatalogsFromDb(pool);
+    const { rows: lines } = await pool.query(
+      `SELECT id, phone_number AS "phoneNumber", operator AS carrier
+       FROM phone_lines WHERE ${availableDeliveryLine} ORDER BY phone_number`,
+      [deliveryLineStatus(catalogs)],
+    );
+    return res.json({ success: true, data: { departments: catalogs.departments, lines } });
+  }
   const [collaborators, devices] = await Promise.all([
     pool.query('SELECT id, name as "fullName", department, active FROM collaborators ORDER BY name'),
     pool.query(`SELECT id, tag as "assetTag", brand, model, imei_1 as imei,
